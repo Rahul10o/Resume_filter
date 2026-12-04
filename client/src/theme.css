@@ -1,0 +1,78 @@
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #F6F2FE;
+  --surface: #FFFFFF;
+  --surface2: #EFE7FD;
+  --text: #241239;
+  --dim: #6D6480;
+  --muted: #978CAD;
+  --border: #E2D5F8;
+  --accent: #7C3AED;
+  --accent2: #A855F7;
+  --navy: #4C1D95;
+  --navy-light: #6D28D9;
+  --radius: 16px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface2);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --bg: #170B2E;
+    --surface: #241243;
+    --surface2: #2F1857;
+    --text: #F3EEFC;
+    --dim: #BBAED6;
+    --muted: #8F7FB5;
+    --border: #3D2268;
+    --accent: #A78BFA;
+    --accent2: #C084FC;
+    --navy: #4C1D95;
+  }
+}
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+  body { background: var(--bg); color: var(--text); }
+}
+.font-serif-dossier { font-family: Georgia, "Times New Roman", Times, serif; }
+
+/* Drawer menu colours — SAME purple theme as the rest of the app.
+   The drawer keeps the Muse-sidebar layout (flat grouped list), but every
+   colour comes from the app's own tokens above, so the menu can never
+   drift out of sync: white / deep-purple panel, lavender hover and
+   active pill, purple-tinted borders and dim text. Because these point
+   at var(--surface) etc., they follow light / dark mode automatically —
+   no separate drawer palette to keep updated. */
+.muse-drawer {
+  --d-bg: var(--surface);
+  --d-text: var(--text);
+  --d-dim: var(--dim);
+  --d-hover: var(--bg);
+  --d-active: var(--surface2);
+  --d-border: var(--border);
+  background: var(--d-bg);
+  color: var(--d-text);
+}
