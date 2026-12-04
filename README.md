@@ -28,6 +28,10 @@ The app is split into separate pages, opened from the ☰ menu in the top-left c
 - **Rejected by AI** — unsuitable candidates, with the reason for each
 - **To Screen** — candidates waiting for screening
 - **Video Responses** — candidates with a video response
+- **Candidate Apply** — candidates apply themselves: pick a role, enter name, email and phone, upload a resume and an optional video, and get an Application ID. AI screening runs on experience and skill only.
+- **Candidate Track** — candidates enter their email and Application ID to see only their own status and stage. It never shows scores, notes, or other candidates.
+- **Bulk Upload** — pick the role once, then upload up to 20 resumes at once. Each one is screened on experience and skill only; duplicates are skipped by email (or name + phone) and listed, with a summary of Shortlisted, Rejected by AI, To Screen, and skipped duplicates.
+- **Settings** — add the office Gmail that sends emails to candidates, plus sender/company name, auto-send on or off, and editable email subject and message. When a candidate is shortlisted, one email is automatically queued/sent from that Gmail. The email log shows Queued / Sent / Failed, with Resend buttons. Settings sits directly above Log out in the menu.
 
 ## Filters
 
@@ -49,10 +53,13 @@ You can also share a candidate profile directly from the filtered list or the de
 3. Add a candidate for that role, with their resume file and resume text.
 4. AI screening runs automatically. Check the Shortlist for suitable candidates and Rejected by AI for the rest.
 5. Move shortlisted candidates through the stages and add interview scorecards.
+6. Candidates can also apply directly from the **Candidate Apply** page and check their own progress on the **Candidate Track** page, using their email and Application ID. They need a role to exist first — create one on the Roles page before sharing the Apply page.
+7. To send emails automatically, add the office Gmail in **Settings** (☰ menu → ⚙️ Settings → "Gmail — emails to candidates") and turn auto-send on. When a candidate is shortlisted, one email goes out automatically from that Gmail.
+   > Note: Gmail must be connected before those emails can actually go out. Until then, queued emails show as Failed in the email log and can be resent after connecting.
 
 ## Design
 
-- Purple theme, with a top-left hamburger menu that opens a left drawer
+- Purple theme, with a top-left hamburger menu that opens a left drawer in the same purple theme, grouped into HIRING / MANAGE / FOR CANDIDATES sections, with Settings directly above Log out
 - Separate pages instead of everything on one long page
 - Code is kept minimal and easy to read, with clear comments — one schema file, one actions file, and one App file, with plain structure and no unnecessary abstractions
 
