@@ -55,6 +55,13 @@
 }
 @layer base {
   button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) { min-height: 2.25rem; }
+  /* Centre EVERY button's content (label + icon) on both axes. A plain
+     <button> only promises centred text in some browsers/webviews, which
+     is why labels could sit off-centre. Buttons that lay out their own
+     content (menu rows, the candidate-card opener) set their own flex /
+     justify / text utilities, and utilities override this base rule, so
+     those keep their left-aligned layout. */
+  button { display: inline-flex; align-items: center; justify-content: center; text-align: center; }
   body { background: var(--bg); color: var(--text); }
 }
 .font-serif-dossier { font-family: Georgia, "Times New Roman", Times, serif; }

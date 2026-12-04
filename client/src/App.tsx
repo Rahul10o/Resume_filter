@@ -37,8 +37,10 @@ const stars = (s: number) => (s ? `${s.toFixed(1)} / 5` : "Not scored yet");
 const fmtDate = (iso: string) => iso ? new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }) : "";
 const inputCls = "w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base";
 const labelCls = "block text-sm font-semibold mt-4 mb-1";
-const pillBtn = "rounded-full px-4 py-2 text-sm font-semibold";
-const primaryBtn = "rounded-full bg-[var(--accent)] px-5 py-2 font-semibold text-white";
+// Shared button styles — content is centred on both axes (theme.css also
+// centres every <button> app-wide; these classes keep it explicit here).
+const pillBtn = "inline-flex items-center justify-center rounded-full px-4 py-2 text-center text-sm font-semibold";
+const primaryBtn = "inline-flex items-center justify-center rounded-full bg-[var(--accent)] px-5 py-2 text-center font-semibold text-white";
 const cardCls = "rounded-2xl bg-[var(--surface)] p-4 shadow-sm ring-1 ring-[var(--border)]";
 
 function Badge({ text }: { text: string }) {
