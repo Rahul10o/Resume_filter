@@ -613,10 +613,15 @@ function BulkUpload({ jobs, onCreateRole, onGo }: { jobs: Job[]; onCreateRole: (
 //        video required or optional. Enforced by the server on Apply.
 
 // Toggle switch used on the right side of a settings row.
+// `min-h-0` matters: theme.css gives every button a 2.25rem minimum height,
+// which is TALLER than this switch's h-7 track — it stretched the track and
+// pushed the knob off-centre (knob pinned to the top). min-h-0 (a utility,
+// so it beats the base rule) lets the track stay exactly h-7, and the knob
+// (h-6 at top-0.5) is then centred with 2px above and below.
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
     <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}
-      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`}>
+      className={`relative h-7 min-h-0 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`}>
       <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
     </button>
   );
