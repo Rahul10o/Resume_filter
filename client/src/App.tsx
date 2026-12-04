@@ -2,8 +2,9 @@
 // Pages: Dashboard · Candidates · Filters · Roles · Rejected by AI ·
 //        Shortlist · To Screen · Video Responses · Add Candidate · Role form · Candidate detail ·
 //        Apply (candidate self-applies) · Track (candidate tracks only their own application) ·
-//        Bulk Upload (up to 20 resumes for one role) · Settings (⚙️ — the office Gmail
-//        used to email candidates, auto-send on/off, email templates + log, account)
+//        Bulk Upload (up to 20 resumes for one role) · Settings (⚙️ — profile card on top,
+//        then cards: 1. Office Gmail + templates + test email + log, 2. AI Screening rules
+//        (min score, auto-reject, duplicate check), 3. Candidate Apply rules; one Save button)
 // The ☰ menu in the TOP-LEFT corner opens a drawer to switch pages.
 // The drawer keeps the Muse sidebar layout: flat grouped list, small
 // section labels, thin line icons (no emoji), one soft pill highlight
@@ -45,7 +46,7 @@ function Badge({ text }: { text: string }) {
     text === "Suitable" || text === "Manual Pass" || text === "Hired" || text === "Shortlisted" || text === "Evaluated" ? "bg-[var(--accent)] text-white" :
     text === "Not Suitable" || text === "Rejected" || text === "Rejected by AI" || text === "Expired" ? "bg-red-800 text-white" :
     text === "KIVed" ? "bg-fuchsia-700 text-white" :
-    text === "Pending" || text === "New" || text === "Sent" || text === "In progress" || text === "Resume needed" ? "bg-amber-500 text-white" :
+    text === "Pending" || text === "Needs Review" || text === "New" || text === "Sent" || text === "In progress" || text === "Resume needed" ? "bg-amber-500 text-white" :
     text === "Responded" ? "bg-sky-700 text-white" : "bg-[var(--surface2)] text-[var(--text)]";
   if (!text) return null;
   return <span className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-semibold ${color}`}>{text}</span>;
@@ -79,6 +80,8 @@ const MENU_ICONS: Record<string, ReactNode> = {
   apply: (<><path d="M14.5 4.5h-8A2 2 0 0 0 4.5 6.5v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8" /><path d="M18.8 3.2a1.8 1.8 0 0 1 2.5 2.5l-9.3 9.3-3.7 1 1-3.7 9.5-9.1z" /></>),
   track: (<><path d="M12 21s-6.5-5.3-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.7 12 21 12 21z" /><circle cx="12" cy="10.3" r="2.3" /></>),
   settings: (<><path d="M4.5 7h8M17.5 7h2M4.5 12h3M12.5 12h7M4.5 17h11" /><circle cx="15" cy="7" r="2.2" /><circle cx="10" cy="12" r="2.2" /><circle cx="18" cy="17" r="2.2" /></>),
+  mail: (<><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M3.8 7.2L12 13l8.2-5.8" /></>),
+  ai: (<><rect x="5" y="5" width="14" height="14" rx="3" /><path d="M9 2.8V5M15 2.8V5M9 19v2.2M15 19v2.2M2.8 9H5M2.8 15H5M19 9h2.2M19 15h2.2" /><circle cx="12" cy="12" r="2.2" /></>),
   logout: (<><path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14M10 8l-4 4 4 4M6 12h11" /></>),
   close: (<><path d="M6 6l12 12M18 6L6 18" /></>),
   menu: (<><path d="M4 8.5h16M4 15.5h10" /></>),
@@ -279,6 +282,10 @@ function CandidateForm({ jobs, onDone, onCreateRole }: { jobs: Job[]; onDone: ()
 // (Experience + Skill only). The success screen shows the Application ID —
 // the candidate needs it, with their email, on the Track page.
 function ApplyForm({ jobs, onCreateRole, onGoTrack }: { jobs: Job[]; onCreateRole: () => void; onGoTrack: (email: string, id: number) => void }) {
+  // Apply rules from Settings (card 3): open/closed, resume required, video required.
+  const applySettings = useQuery({ queryKey: ["apply-settings"], queryFn: () => api.getApplySettings({}) });
+  const resumeRequired = applySettings.data?.resumeRequired ?? true;
+  const videoRequired = applySettings.data?.videoRequired ?? false;
   const [name, setName] = useState(""); const [email, setEmail] = useState(""); const [phone, setPhone] = useState("");
   const [jobId, setJobId] = useState<number | null>(jobs[0]?.id ?? null);
   // Roles may finish loading after this page opens — pick the first one then.
@@ -307,6 +314,15 @@ function ApplyForm({ jobs, onCreateRole, onGoTrack }: { jobs: Job[]; onCreateRol
     onSuccess: (r) => setDone(r),
     onError: (e) => setErr(e instanceof Error ? e.message : "Could not submit your application — please try again"),
   });
+  // Applications closed (Settings): a clear closed message instead of the form.
+  if (applySettings.data && !applySettings.data.applicationsOpen) return (
+    <section className={cardCls}>
+      <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--surface2)] text-2xl">🔒</div>
+      <h2 className="font-serif-dossier mt-4 text-2xl font-bold">Applications are closed</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">We are not accepting new applications right now. Please check back later.</p>
+      <p className="mt-3 text-sm">Already applied? You can still check your status any time on the <b>Track</b> page with your email and Application ID.</p>
+    </section>
+  );
   // Success screen: show the Application ID clearly — it is the tracking key.
   if (done) return (
     <section className={cardCls}>
@@ -331,7 +347,8 @@ function ApplyForm({ jobs, onCreateRole, onGoTrack }: { jobs: Job[]; onCreateRol
       if (!name.trim()) { setErr("Please enter your full name"); return; }
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr("Please enter a valid email address — you will need it to track your application"); return; }
       if (!jobId) { setErr("Please choose a role — if no roles are listed, none are open yet"); return; }
-      if (!resumeText.trim() && !fileName) { setErr("Please upload your resume file or paste your resume text — screening reads your experience and skills from it"); return; }
+      if (resumeRequired && !resumeText.trim() && !fileName) { setErr("A resume is required — please upload your resume file or paste your resume text. Screening reads your experience and skills from it"); return; }
+      if (videoRequired && !videoB64) { setErr("A video response is required — please attach a short video before submitting"); return; }
       setErr(""); apply.mutate();
     }}>
       <h2 className="font-serif-dossier text-2xl font-bold">Apply for a role</h2>
@@ -361,12 +378,12 @@ function ApplyForm({ jobs, onCreateRole, onGoTrack }: { jobs: Job[]; onCreateRol
         <div><label className={labelCls} htmlFor="apply-email">Your email *</label><input id="apply-email" type="email" className={inputCls} {...FIELDS.applyCandidate.email} value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="you@example.com" /></div>
         <div><label className={labelCls} htmlFor="apply-phone">Your phone</label><input id="apply-phone" className={inputCls} {...FIELDS.applyCandidate.phone} value={phone} onChange={(e) => setPhone(e.target.value)} autoComplete="tel" /></div>
       </div>
-      <label className={labelCls} htmlFor="apply-file">Your resume file (PDF, DOCX, TXT…)</label>
+      <label className={labelCls} htmlFor="apply-file">Your resume file (PDF, DOCX, TXT…){resumeRequired ? " *" : ""}</label>
       <input id="apply-file" type="file" accept=".pdf,.doc,.docx,.txt,.md,.png,.jpg,.jpeg" className={inputCls} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onFile(f); }} />
       {fileName && <p className="mt-1 text-sm text-[var(--dim)]">Attached: {fileName}</p>}
-      <label className={labelCls} htmlFor="apply-resume">Resume text (auto-filled for .txt — paste it for PDF/DOCX) *</label>
+      <label className={labelCls} htmlFor="apply-resume">Resume text (auto-filled for .txt — paste it for PDF/DOCX){resumeRequired ? " *" : " (optional)"}</label>
       <textarea id="apply-resume" className={inputCls} {...FIELDS.applyCandidate.resumeText} rows={7} value={resumeText} onChange={(e) => setResumeText(e.target.value)} placeholder="Paste your resume text here — this is what the AI reads for your experience and skills." />
-      <label className={labelCls} htmlFor="apply-video">🎥 Video response (MP4, WebM, MOV — optional)</label>
+      <label className={labelCls} htmlFor="apply-video">🎥 Video response (MP4, WebM, MOV{videoRequired ? ", required" : ", optional"}){videoRequired ? " *" : ""}</label>
       <input id="apply-video" type="file" accept="video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov" className={inputCls} onChange={(e) => { const f = e.target.files?.[0]; if (f) void onVideo(f); }} />
       {videoName && <p className="mt-1 text-sm text-[var(--dim)]">Video attached: {videoName}</p>}
       {err && <p className="mt-2 text-sm font-medium text-red-700">{err}</p>}
@@ -578,120 +595,236 @@ function BulkUpload({ jobs, onCreateRole, onGo }: { jobs: Job[]; onCreateRole: (
   );
 }
 
-// ---------- Settings page: the app's settings area ----------
-// The Gmail feature lives HERE, inside Settings: this is where Rahul adds
-// the office Gmail that shortlist emails are sent FROM, turns auto-send
-// on/off, and edits the email wording. Sending itself goes through the
-// Gmail account connected to Muse — the address saved here must be that
-// connected account. If Gmail is not connected yet, emails stay Queued /
-// show Failed in the log below, and can be resent after connecting
-// (ask Muse: "connect Gmail").
-function EmailSettings({ onOpenCandidate }: { onOpenCandidate: (id: number) => void }) {
+// ---------- Settings page ----------
+// One clean page of cards, all saved by the single "Save Settings" button
+// at the bottom:
+//   • Profile card (top) — your name, company name, signed-in email, Log out.
+//   • 1. Office Gmail — the Gmail candidate emails are sent FROM, connected
+//        status, auto-send toggle, templates, test email, email log + Resend.
+//        Sending goes through the Gmail account connected to Muse, so the
+//        address saved here must be that account. "Connected" below means
+//        an email has actually been sent from it (see the log).
+//   • 2. AI Screening — the rule is Experience + Skill ONLY (never
+//        location), minimum shortlist score, auto-reject and duplicate
+//        check toggles. These are enforced by the server when screening.
+//   • 3. Candidate Apply — applications open/closed, resume required,
+//        video required or optional. Enforced by the server on Apply.
+
+// Toggle switch used on the right side of a settings row.
+function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}
+      className={`relative h-7 w-12 shrink-0 rounded-full transition-colors ${checked ? "bg-[var(--accent)]" : "bg-[var(--border)]"}`}>
+      <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
+    </button>
+  );
+}
+
+// Card header: small purple icon on the left, title next to it.
+function SettingsCardHead({ icon, title, sub }: { icon: string; title: string; sub?: string }) {
+  return (
+    <div className="flex items-center gap-3">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--surface2)] text-[var(--accent)]"><MenuIcon name={icon} size={20} /></span>
+      <div className="min-w-0">
+        <h3 className="font-serif-dossier text-lg font-bold leading-tight">{title}</h3>
+        {sub && <p className="text-xs text-[var(--dim)]">{sub}</p>}
+      </div>
+    </div>
+  );
+}
+
+// One row inside a settings card: label + hint on the left, control (toggle) on the right.
+function SettingRow({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between gap-3 border-t border-[var(--border)] py-3 first:border-t-0">
+      <div className="min-w-0">
+        <p className="text-sm font-semibold">{label}</p>
+        {hint && <p className="mt-0.5 text-xs text-[var(--dim)]">{hint}</p>}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLogout: () => void; onOpenCandidate: (id: number) => void }) {
   const qc = useQueryClient();
-  const settings = useQuery({ queryKey: ["email-settings"], queryFn: () => api.getEmailSettings({}) });
+  const emailQ = useQuery({ queryKey: ["email-settings"], queryFn: () => api.getEmailSettings({}) });
+  const appQ = useQuery({ queryKey: ["app-settings"], queryFn: () => api.getAppSettings({}) });
+  // Gmail card fields
   const [email, setEmail] = useState(""); const [senderName, setSenderName] = useState("");
   const [company, setCompany] = useState(""); const [auto, setAuto] = useState(true);
   const [subject, setSubject] = useState(""); const [body, setBody] = useState("");
+  // Profile + screening + apply fields
+  const [profileName, setProfileName] = useState(""); const [minScore, setMinScore] = useState("70");
+  const [autoReject, setAutoReject] = useState(true); const [dupCheck, setDupCheck] = useState(true);
+  const [appsOpen, setAppsOpen] = useState(true); const [resumeReq, setResumeReq] = useState(true);
+  const [videoMode, setVideoMode] = useState("optional");
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
-  // Fill the form once settings load (and don't overwrite typing afterwards).
-  const [filled, setFilled] = useState(false);
+  // Fill each form once its settings load (and don't overwrite typing afterwards).
+  const [filledEmail, setFilledEmail] = useState(false);
   useEffect(() => {
-    if (settings.data && !filled) {
-      setEmail(settings.data.senderEmail); setSenderName(settings.data.senderName); setCompany(settings.data.companyName);
-      setAuto(settings.data.autoSendEnabled); setSubject(settings.data.subjectTemplate); setBody(settings.data.bodyTemplate);
-      setFilled(true);
+    if (emailQ.data && !filledEmail) {
+      setEmail(emailQ.data.senderEmail); setSenderName(emailQ.data.senderName); setCompany(emailQ.data.companyName);
+      setAuto(emailQ.data.autoSendEnabled); setSubject(emailQ.data.subjectTemplate); setBody(emailQ.data.bodyTemplate);
+      setFilledEmail(true);
     }
-  }, [settings.data, filled]);
+  }, [emailQ.data, filledEmail]);
+  const [filledApp, setFilledApp] = useState(false);
+  useEffect(() => {
+    if (appQ.data && !filledApp) {
+      setProfileName(appQ.data.profileName); setMinScore(String(appQ.data.minShortlistScore));
+      setAutoReject(appQ.data.autoRejectEnabled); setDupCheck(appQ.data.duplicateCheckEnabled);
+      setAppsOpen(appQ.data.applicationsOpen); setResumeReq(appQ.data.resumeRequired); setVideoMode(appQ.data.videoMode);
+      setFilledApp(true);
+    }
+  }, [appQ.data, filledApp]);
+  // One Save button saves every card (Gmail settings + app settings).
   const save = useMutation({
-    mutationFn: async () => await api.saveEmailSettings({ senderEmail: email.trim(), senderName, companyName: company, autoSendEnabled: auto, subjectTemplate: subject, bodyTemplate: body }),
-    onSuccess: () => { qc.invalidateQueries(); setMsg("Email settings saved"); setTimeout(() => setMsg(""), 3000); },
+    mutationFn: async () => {
+      await api.saveEmailSettings({ senderEmail: email.trim(), senderName, companyName: company, autoSendEnabled: auto, subjectTemplate: subject, bodyTemplate: body });
+      return await api.saveAppSettings({
+        profileName, minShortlistScore: Number(minScore),
+        autoRejectEnabled: autoReject, duplicateCheckEnabled: dupCheck,
+        applicationsOpen: appsOpen, resumeRequired: resumeReq, videoMode: videoMode as "optional",
+      });
+    },
+    onSuccess: () => { qc.invalidateQueries(); setMsg("Settings saved"); setTimeout(() => setMsg(""), 3000); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Could not save settings"),
+  });
+  const test = useMutation({
+    mutationFn: async () => await api.sendTestEmail({}),
+    onSuccess: () => { qc.invalidateQueries(); setMsg("Test email queued — watch the email log below; it will show Sent when it goes out from your office Gmail."); setTimeout(() => setMsg(""), 5000); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Could not send a test email"),
   });
   const resend = useMutation({
     mutationFn: async (candidateId: number) => await api.resendShortlistEmail({ candidateId }),
     onSuccess: (r) => { qc.invalidateQueries(); setMsg(r.queued ? "Email queued — it will be sent from your office Gmail" : "That email was already sent, or the candidate is not shortlisted / has no email"); setTimeout(() => setMsg(""), 4000); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Could not resend"),
   });
-  if (settings.isPending) return <p className={cardCls}>Loading email settings…</p>;
-  const logs = settings.data?.logs ?? [];
+  if (emailQ.isPending || appQ.isPending) return <p className={cardCls}>Loading settings…</p>;
+  const logs = emailQ.data?.logs ?? [];
+  const connected = !!emailQ.data?.gmailConnected;
+  const gmailStatus = !email.trim() ? "Not set up" : connected ? "Connected" : "Not connected yet";
   return (
-    <section className="space-y-4">
-      <form className={cardCls} onSubmit={(e: FormEvent) => {
-        e.preventDefault();
-        if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr("Enter a valid Gmail address, or leave it blank"); return; }
-        setErr(""); save.mutate();
-      }}>
-        <h2 className="font-serif-dossier text-2xl font-bold">✉️ Gmail — emails to candidates</h2>
-        <p className="mt-1 text-sm text-[var(--dim)]">Add the <b>office Gmail</b> here — this is the Gmail the app sends candidate emails <b>from</b>. When a candidate is <b>shortlisted</b> — by AI screening or when you shortlist them — the app automatically emails them from this Gmail. No email is ever sent to rejected candidates.</p>
+    <form className="space-y-4" onSubmit={(e: FormEvent) => {
+      e.preventDefault();
+      if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr("Enter a valid Gmail address, or leave it blank"); return; }
+      const n = Number(minScore);
+      if (!Number.isFinite(n) || n < 0 || n > 100) { setErr("Minimum shortlist score must be a number between 0 and 100"); return; }
+      setErr(""); save.mutate();
+    }}>
+      {/* ===== Profile card (top) — name, company, signed-in email, Log out ===== */}
+      <div className={cardCls}>
+        <div className="flex items-center gap-3">
+          <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-bold text-white">{initials(profileName || user.split("@")[0] || user)}</span>
+          <div className="min-w-0">
+            <h2 className="font-serif-dossier text-2xl font-bold leading-tight">Settings</h2>
+            <p className="truncate text-sm text-[var(--dim)]">Signed in as <b>{user}</b> on this device</p>
+          </div>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label className={labelCls} htmlFor="set-name">Your name</label>
+            <input id="set-name" className={inputCls} {...FIELDS.saveAppSettings.profileName} value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="e.g. Rahul Sharma" /></div>
+          <div><label className={labelCls} htmlFor="set-company">Company name</label>
+            <input id="set-company" className={inputCls} {...FIELDS.saveEmailSettings.companyName} value={company} onChange={(e) => setCompany(e.target.value)} placeholder="e.g. Acme Ltd" /></div>
+        </div>
+        <button type="button" onClick={onLogout} aria-label="Log out" className="mt-4 rounded-full bg-red-800 px-5 py-2 font-semibold text-white">Log out</button>
+        <p className="mt-2 text-xs text-[var(--dim)]">Logging out locks this device — you will need to sign in again to open your hiring workspace.</p>
+      </div>
+
+      {/* ===== Card 1: Office Gmail ===== */}
+      <div className={cardCls}>
+        <div className="flex items-start justify-between gap-3">
+          <SettingsCardHead icon="mail" title="Office Gmail" sub="Emails to shortlisted candidates are sent from this Gmail" />
+          <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${!email.trim() ? "bg-[var(--surface2)] text-[var(--dim)]" : connected ? "bg-[var(--accent)] text-white" : "bg-amber-500 text-white"}`}>{gmailStatus}</span>
+        </div>
+        <p className="mt-3 text-sm text-[var(--dim)]">When a candidate is <b>shortlisted</b> — by AI screening or when you shortlist them — the app automatically emails them from this Gmail. No email is ever sent to rejected candidates.</p>
         <div className="mt-3 rounded-xl bg-[var(--surface2)] p-3 text-sm">
-          <p><b>One more step:</b> sending goes through the Gmail account connected to Muse, so this address must be that connected account. If Gmail isn't connected yet, emails wait as <b>Queued</b> or show <b>Failed — Gmail not connected</b> in the log below. To connect it, tell Muse <b>“connect Gmail”</b> and sign in with this office Gmail — then resend from the log.</p>
+          <p>Sending goes through the Gmail account connected to Muse, so this address must be that connected account. <b>“Connected”</b> above means an email has actually been sent from it — use <b>Send test email</b> to check. If it isn't connected yet, emails wait as <b>Queued</b> or show <b>Failed</b> in the log below; tell Muse <b>“connect Gmail”</b>, sign in with this office Gmail, then resend.</p>
         </div>
         <label className={labelCls} htmlFor="es-email">Office Gmail address (emails are sent from this)</label>
         <input id="es-email" type="email" className={inputCls} {...FIELDS.saveEmailSettings.senderEmail} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="hr@yourcompany.com" autoComplete="email" />
-        <div className="grid grid-cols-2 gap-3">
-          <div><label className={labelCls} htmlFor="es-name">Sender name</label>
-            <input id="es-name" className={inputCls} {...FIELDS.saveEmailSettings.senderName} value={senderName} onChange={(e) => setSenderName(e.target.value)} placeholder="e.g. Priya from HR" /></div>
-          <div><label className={labelCls} htmlFor="es-company">Company name</label>
-            <input id="es-company" className={inputCls} {...FIELDS.saveEmailSettings.companyName} value={company} onChange={(e) => setCompany(e.target.value)} placeholder="e.g. Acme Ltd" /></div>
+        <label className={labelCls} htmlFor="es-name">Sender name</label>
+        <input id="es-name" className={inputCls} {...FIELDS.saveEmailSettings.senderName} value={senderName} onChange={(e) => setSenderName(e.target.value)} placeholder="e.g. Priya from HR" />
+        <div className="mt-2">
+          <SettingRow label="Auto-send email to shortlisted candidates" hint="When off, no automatic emails go out. You can still resend one-by-one from the log below.">
+            <Toggle checked={auto} onChange={setAuto} label="Auto-send email when a candidate is shortlisted" />
+          </SettingRow>
         </div>
-        <label className="mt-4 flex cursor-pointer items-center gap-3 text-sm font-semibold">
-          <input type="checkbox" className="h-5 w-5" checked={auto} onChange={(e) => setAuto(e.target.checked)} aria-label="Auto-send email when a candidate is shortlisted" />
-          Auto-send email when a candidate is shortlisted
-        </label>
-        <p className="mt-1 text-xs text-[var(--dim)]">When off, no automatic emails go out. You can still resend one-by-one from the log below.</p>
         <label className={labelCls} htmlFor="es-subject">Email subject — use {"{name}"}, {"{role}"}, {"{company}"}</label>
         <input id="es-subject" className={inputCls} {...FIELDS.saveEmailSettings.subjectTemplate} value={subject} onChange={(e) => setSubject(e.target.value)} />
         <label className={labelCls} htmlFor="es-body">Email body — use {"{name}"}, {"{role}"}, {"{senderName}"}, {"{company}"}</label>
         <textarea id="es-body" className={inputCls} {...FIELDS.saveEmailSettings.bodyTemplate} rows={7} value={body} onChange={(e) => setBody(e.target.value)} />
-        {msg && <p className="mt-2 rounded-lg bg-[var(--surface2)] p-2 text-sm font-medium">{msg}</p>}
-        {err && <p className="mt-2 text-sm font-medium text-red-700">{err}</p>}
-        <button type="submit" className={`${primaryBtn} mt-4`} disabled={save.isPending}>{save.isPending ? "Saving…" : "Save email settings"}</button>
-      </form>
+        <button type="button" className="mt-4 rounded-full bg-[var(--surface2)] px-5 py-2 font-semibold" disabled={test.isPending}
+          onClick={() => { setErr(""); test.mutate(); }}>{test.isPending ? "Queuing test email…" : "Send test email"}</button>
+        <p className="mt-1 text-xs text-[var(--dim)]">Sends one test email to your office Gmail itself, so you can see it arrives and check the connection.</p>
 
-      <div className={cardCls}>
-        <h3 className="font-serif-dossier text-lg font-bold">Shortlist email log</h3>
-        {logs.length === 0 && <p className="mt-1 text-sm text-[var(--dim)]">No shortlist emails yet. When a candidate is shortlisted and an office Gmail is saved above, their email appears here as Queued, then Sent or Failed.</p>}
+        <h4 className="font-serif-dossier mt-5 border-t border-[var(--border)] pt-4 text-base font-bold">Email log</h4>
+        {logs.length === 0 && <p className="mt-1 text-sm text-[var(--dim)]">No emails yet. When a candidate is shortlisted and an office Gmail is saved above, their email appears here as Queued, then Sent or Failed.</p>}
         {logs.map((l) => (
           <div key={l.id} className="mt-3 rounded-xl bg-[var(--surface2)] p-3 text-sm">
             <div className="flex flex-wrap items-center gap-2">
-              <button type="button" className="font-bold text-[var(--accent)] underline" onClick={() => onOpenCandidate(l.candidateId)}>{l.candidateName}</button>
-              <span className="text-[var(--dim)]">{l.candidateEmail} · {l.role}</span>
+              {l.candidateId > 0
+                ? <button type="button" className="font-bold text-[var(--accent)] underline" onClick={() => onOpenCandidate(l.candidateId)}>{l.candidateName}</button>
+                : <span className="font-bold">{l.candidateName}</span>}
+              <span className="text-[var(--dim)]">{l.candidateEmail}{l.role ? ` · ${l.role}` : ""}</span>
               <Badge text={l.status === "Queued" ? "Pending" : l.status} />
               <span className="text-xs text-[var(--dim)]">{fmtDate(l.createdAt)}</span>
             </div>
             <p className="mt-1"><b>Subject:</b> {l.subject}</p>
             {l.status === "Failed" && l.error && <p className="mt-1 text-red-800 dark:text-red-300"><b>Why it failed:</b> {l.error}</p>}
-            {l.status !== "Sent" && (
+            {l.status !== "Sent" && l.candidateId > 0 && (
               <button type="button" className={`${pillBtn} mt-2 bg-[var(--accent)] text-white`} disabled={resend.isPending}
                 onClick={() => resend.mutate(l.candidateId)}>↻ Resend email</button>
             )}
           </div>
         ))}
       </div>
-    </section>
-  );
-}
 
-// ---------- Settings page (the settings area) ----------
-// One place for app settings, with Logout at the TOP of the page:
-// Account + Logout first, then the Gmail used to email candidates
-// (the EmailSettings form + log below).
-function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLogout: () => void; onOpenCandidate: (id: number) => void }) {
-  return (
-    <section className="space-y-4">
+      {/* ===== Card 2: AI Screening ===== */}
       <div className={cardCls}>
-        <h2 className="font-serif-dossier text-2xl font-bold">⚙️ Settings</h2>
-        <p className="mt-1 text-sm text-[var(--dim)]">Manage your signed-in account and set up the <b>Gmail that sends emails to candidates</b> below.</p>
+        <SettingsCardHead icon="ai" title="AI Screening" sub="How resumes are screened before they reach you" />
+        <div className="mt-3 rounded-xl bg-[var(--surface2)] p-3 text-sm">
+          <p><b>Screening rule:</b> AI checks <b>Experience + Skill only</b> — the role's required experience and required skills. Location, education and everything else are <b>never</b> used.</p>
+        </div>
+        <label className={labelCls} htmlFor="set-minscore">Minimum shortlist score (%)</label>
+        <input id="set-minscore" type="number" className={inputCls} {...FIELDS.saveAppSettings.minShortlistScore} value={minScore} onChange={(e) => setMinScore(e.target.value)} />
+        <p className="mt-1 text-xs text-[var(--dim)]">A candidate must match on experience AND skills <b>and</b> score at least this much to be shortlisted. Default 70.</p>
+        <div className="mt-2">
+          <SettingRow label="Auto-reject unsuitable candidates" hint="On: unsuitable candidates go straight to Rejected by AI. Off: they wait in To Screen as “Needs Review” for you to decide — nothing is auto-rejected.">
+            <Toggle checked={autoReject} onChange={setAutoReject} label="Auto-reject unsuitable candidates" />
+          </SettingRow>
+          <SettingRow label="Duplicate candidate check" hint="On: Bulk Upload skips a resume whose email (or name + phone) is already saved, and lists it as a duplicate.">
+            <Toggle checked={dupCheck} onChange={setDupCheck} label="Duplicate candidate check" />
+          </SettingRow>
+        </div>
       </div>
-      {/* Account + Logout — at the top of Settings, easy to find. */}
+
+      {/* ===== Card 3: Candidate Apply ===== */}
       <div className={cardCls}>
-        <h3 className="font-serif-dossier text-lg font-bold">Account</h3>
-        <p className="mt-1 text-sm">Signed in as <b>{user}</b> on this device.</p>
-        <button type="button" onClick={onLogout} aria-label="Log out" className="mt-3 rounded-full bg-red-800 px-5 py-2 font-semibold text-white">🚪 Log out</button>
-        <p className="mt-2 text-xs text-[var(--dim)]">Logging out locks this device — you will need to sign in again to open your hiring workspace.</p>
+        <SettingsCardHead icon="apply" title="Candidate Apply" sub="Rules for the Apply for a Role page candidates use" />
+        <div className="mt-2">
+          <SettingRow label="Applications open" hint="Off: the Apply page shows a clear “Applications are closed” message and no application can be submitted. Track keeps working.">
+            <Toggle checked={appsOpen} onChange={setAppsOpen} label="Applications open" />
+          </SettingRow>
+          <SettingRow label="Resume required" hint="On: a candidate must upload a resume file or paste resume text to apply — screening reads experience and skills from it.">
+            <Toggle checked={resumeReq} onChange={setResumeReq} label="Resume required" />
+          </SettingRow>
+          <SettingRow label="Video response" hint="Required: the candidate must attach a video to apply. Optional: they can skip it.">
+            <div className="flex shrink-0 gap-1.5" role="group" aria-label="Video response">
+              {(["optional", "required"] as const).map((m) => (
+                <button key={m} type="button" aria-pressed={videoMode === m} onClick={() => setVideoMode(m)}
+                  className={`${pillBtn} ${videoMode === m ? "bg-[var(--accent)] text-white" : "bg-[var(--surface2)]"}`}>{m === "optional" ? "Optional" : "Required"}</button>
+              ))}
+            </div>
+          </SettingRow>
+        </div>
       </div>
-      <EmailSettings onOpenCandidate={onOpenCandidate} />
-    </section>
+
+      {msg && <p className="rounded-lg bg-[var(--surface2)] p-3 text-sm font-medium">{msg}</p>}
+      {err && <p className="text-sm font-medium text-red-700">{err}</p>}
+      <button type="submit" className={`${primaryBtn} w-full py-3`} disabled={save.isPending}>{save.isPending ? "Saving settings…" : "Save Settings"}</button>
+    </form>
   );
 }
 
@@ -778,7 +911,8 @@ function CandidateDetail({ id, onBack }: { id: number; onBack: () => void }) {
         )}
         <div className="mt-3 flex flex-wrap gap-2">
           <button type="button" className="rounded-full bg-[var(--surface2)] px-4 py-2 font-semibold" onClick={() => rescreen.mutate()} disabled={rescreen.isPending}>{rescreen.isPending ? "Screening…" : "Re-screen resume"}</button>
-          {c.screeningStatus === "Not Suitable" && <button type="button" className="rounded-full bg-[var(--accent)] px-4 py-2 font-semibold text-white" onClick={() => override.mutate(true)}>Override — add to shortlist</button>}
+          {(c.screeningStatus === "Not Suitable" || c.screeningStatus === "Needs Review") && <button type="button" className="rounded-full bg-[var(--accent)] px-4 py-2 font-semibold text-white" onClick={() => override.mutate(true)}>Override — add to shortlist</button>}
+          {c.screeningStatus === "Needs Review" && <button type="button" className="rounded-full bg-red-800 px-4 py-2 font-semibold text-white" onClick={() => override.mutate(false)}>Reject manually</button>}
           {(c.screeningStatus === "Suitable" || c.screeningStatus === "Manual Pass") && <button type="button" className="rounded-full bg-red-800 px-4 py-2 font-semibold text-white" onClick={() => override.mutate(false)}>Reject manually</button>}
         </div>
         {resume.data?.url && (isPdf
@@ -943,6 +1077,7 @@ export function App() {
             {c.avgScore > 0 && <span className="text-sm font-semibold text-[var(--accent)]">★ Rated {c.avgScore.toFixed(1)}/5</span>}
           </span>
           {c.screeningStatus === "Not Suitable" && c.screeningReason && <span className="mt-1 block text-sm text-red-800 dark:text-red-300">{c.screeningReason}</span>}
+          {c.screeningStatus === "Needs Review" && c.screeningReason && <span className="mt-1 block text-sm text-amber-700 dark:text-amber-300">Needs your review (auto-reject is off in Settings): {c.screeningReason}</span>}
           {(c.screeningExperienceVerdict || c.screeningSkillVerdict) && c.screeningStatus !== "Not Suitable" && <span className="mt-1 block text-xs text-[var(--dim)]">Experience: {c.screeningExperienceVerdict || "—"} · Skills: {c.screeningSkillVerdict || "—"}</span>}
         </span>
       </button>

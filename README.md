@@ -31,7 +31,7 @@ The app is split into separate pages, opened from the ☰ menu in the top-left c
 - **Candidate Apply** — candidates apply themselves: pick a role, enter name, email and phone, upload a resume and an optional video, and get an Application ID. AI screening runs on experience and skill only.
 - **Candidate Track** — candidates enter their email and Application ID to see only their own status and stage. It never shows scores, notes, or other candidates.
 - **Bulk Upload** — pick the role once, then upload up to 20 resumes at once. Each one is screened on experience and skill only; duplicates are skipped by email (or name + phone) and listed, with a summary of Shortlisted, Rejected by AI, To Screen, and skipped duplicates.
-- **Settings** — add the office Gmail that sends emails to candidates, plus sender/company name, auto-send on or off, and editable email subject and message. When a candidate is shortlisted, one email is automatically queued/sent from that Gmail. The email log shows Queued / Sent / Failed, with Resend buttons. Settings sits directly above Log out in the menu.
+- **Settings** — grouped cards with one Save button: a Profile card; an Office Gmail card (office Gmail that sends emails to candidates, sender/company name, auto-send on or off, editable email subject and message, email log with Resend); an AI Screening card (Experience + Skill only, minimum shortlist score — 70% by default, auto-reject on/off with Needs Review when off, duplicate check on/off); and a Candidate Apply card (applications open/closed, resume required, video optional/required). When a candidate is shortlisted, one email is automatically queued/sent from the office Gmail. Settings sits directly above Log out in the menu.
 
 ## Filters
 
@@ -54,7 +54,7 @@ You can also share a candidate profile directly from the filtered list or the de
 4. AI screening runs automatically. Check the Shortlist for suitable candidates and Rejected by AI for the rest.
 5. Move shortlisted candidates through the stages and add interview scorecards.
 6. Candidates can also apply directly from the **Candidate Apply** page and check their own progress on the **Candidate Track** page, using their email and Application ID. They need a role to exist first — create one on the Roles page before sharing the Apply page.
-7. To send emails automatically, add the office Gmail in **Settings** (☰ menu → ⚙️ Settings → "Gmail — emails to candidates") and turn auto-send on. When a candidate is shortlisted, one email goes out automatically from that Gmail.
+7. To send emails automatically, add the office Gmail in **Settings** (☰ menu → ⚙️ Settings → Office Gmail card) and turn auto-send on. When a candidate is shortlisted, one email goes out automatically from that Gmail. The same Settings page also controls AI screening (minimum shortlist score, auto-reject, duplicate check) and Candidate Apply (applications open/closed, resume and video requirements) — change them and tap the one Save button.
    > Note: Gmail must be connected before those emails can actually go out. Until then, queued emails show as Failed in the email log and can be resent after connecting.
 
 ## Design

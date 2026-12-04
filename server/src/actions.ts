@@ -70,10 +70,43 @@ function toCand(r: CandRow, cards: { overall: number; recommendation: string }[]
   };
 }
 
+// --- App Settings (single row, id = 1) -----------------------------------
+// Holds the office Gmail + templates AND the Settings-page rules:
+// profile name, minimum shortlist score, auto-reject on/off, duplicate
+// check on/off, and the Candidate Apply rules. getSettings creates the
+// row with defaults on first use.
+const DEFAULT_SUBJECT = "You are shortlisted for the {role} role";
+const DEFAULT_BODY = "Hi {name},\n\nGood news — you have been shortlisted for the {role} role. Our hiring team will contact you soon about the next steps.\n\nThank you for applying.\n\n{senderName}";
+
+type EmailSettingsRow = typeof schema.emailSettings.$inferSelect;
+async function getSettings(ctx: Ctx): Promise<EmailSettingsRow> {
+  const db = ctx.db<typeof schema>();
+  const [row] = await db.select().from(schema.emailSettings).where(eq(schema.emailSettings.id, 1));
+  if (row) return row;
+  // First use: create the single settings row with defaults.
+  const fresh = {
+    id: 1, senderEmail: "", senderName: "", companyName: "", autoSendEnabled: 1,
+    subjectTemplate: DEFAULT_SUBJECT, bodyTemplate: DEFAULT_BODY,
+    profileName: "", minShortlistScore: 70, autoRejectEnabled: 1, duplicateCheckEnabled: 1,
+    applicationsOpen: 1, resumeRequired: 1, videoMode: "optional", updatedAt: new Date(),
+  };
+  await db.insert(schema.emailSettings).values(fresh);
+  return fresh as EmailSettingsRow;
+}
+const fillTemplate = (tpl: string, c: CandRow, s: EmailSettingsRow) =>
+  tpl.replaceAll("{name}", c.name).replaceAll("{role}", c.role || "the role")
+     .replaceAll("{senderName}", s.senderName || s.companyName || "Hiring Team").replaceAll("{company}", s.companyName);
+
 // --- AI screening: Experience + Skill ONLY ---
 // Returns the fields to save on the candidate. Fails open to "Pending" on error
 // so a model hiccup never auto-rejects someone.
-async function runScreening(ctx: Ctx, cand: CandRow, job: JobRow) {
+// Settings rules applied here (Settings → AI Screening card):
+// - A candidate is shortlisted only when experience AND skills match AND
+//   the score reaches the minimum shortlist score (default 70).
+// - Auto-reject ON: unsuitable → "Not Suitable" + stage Rejected.
+//   Auto-reject OFF: unsuitable → "Needs Review" and stays in To Screen
+//   for Rahul to decide — never auto-rejected.
+async function runScreening(ctx: Ctx, cand: CandRow, job: JobRow, settings: EmailSettingsRow) {
   const out = await ctx.inference.complete(
     `Screen this resume using ONLY two criteria. Ignore location, education, age, and everything else completely — they must not affect the result in any way.
 
@@ -103,19 +136,31 @@ Rules:
       }),
     },
   );
-  const suitable = out.suitable && out.experienceMatch && out.skillMatch;
+  const score = Math.max(0, Math.min(100, Math.round(out.score)));
+  const minScore = Math.max(0, Math.min(100, settings.minShortlistScore ?? 70));
+  // Shortlisted = BOTH criteria match AND the score reaches the minimum.
+  const suitable = out.suitable && out.experienceMatch && out.skillMatch && score >= minScore;
+  const autoReject = !!settings.autoRejectEnabled;
+  // If both criteria matched but the score is under the minimum, say so
+  // plainly instead of using the model's "suitable" wording.
+  const reason = !suitable && out.experienceMatch && out.skillMatch && score < minScore
+    ? `Experience and skills match, but the AI score is ${score}/100 — below the minimum shortlist score of ${minScore} set in Settings.`
+    : out.reason;
   return {
-    screeningStatus: suitable ? "Suitable" : "Not Suitable",
-    screeningScore: Math.max(0, Math.min(100, Math.round(out.score))),
+    screeningStatus: suitable ? "Suitable" : autoReject ? "Not Suitable" : "Needs Review",
+    screeningScore: score,
     screeningSummary: out.summary,
-    screeningReason: out.reason,
+    screeningReason: reason,
     screeningMatched: out.matchedSkills.join(", "),
     screeningMissing: out.missingSkills.join(", "),
     screeningExperienceVerdict: out.experienceMatch ? "Match" : "No match",
     screeningSkillVerdict: out.skillMatch ? "Match" : "No match",
     screeningExperienceFound: out.experienceFound,
     screeningStrengths: "", screeningGaps: "", screeningLocationVerdict: "", screeningLocationFound: "",
-    stage: (suitable ? (cand.stage === "Rejected" ? "Applied" : cand.stage) : "Rejected") as CandRow["stage"],
+    // Suitable candidates keep their stage (un-rejected if needed). With
+    // auto-reject OFF an unsuitable candidate keeps their stage too — they
+    // wait in To Screen as "Needs Review" instead of being rejected.
+    stage: (suitable ? (cand.stage === "Rejected" ? "Applied" : cand.stage) : autoReject ? "Rejected" : cand.stage) as CandRow["stage"],
     screenedAt: new Date(), updatedAt: new Date(),
   };
 }
@@ -140,7 +185,8 @@ async function screenIfPossible(ctx: Ctx, candidateId: number) {
     return;
   }
   try {
-    const patch = await runScreening(ctx, cand, job);
+    const settings = await getSettings(ctx); // min score + auto-reject rules
+    const patch = await runScreening(ctx, cand, job, settings);
     await db.update(schema.candidates).set(patch).where(eq(schema.candidates.id, candidateId));
   } catch {
     await db.update(schema.candidates).set({ screeningStatus: "Pending", screeningReason: "AI screening failed to run — try Re-screen." }).where(eq(schema.candidates.id, candidateId));
@@ -154,25 +200,10 @@ async function screenIfPossible(ctx: Ctx, candidateId: number) {
 // (ctx.agent.spawnTask) to send it through the Gmail account connected to
 // Muse — the office Gmail saved in Email Settings. The agent reports back
 // through markEmailResult. If Gmail is not connected, the log ends as
-// Failed with that reason, and Rahul can resend from Email Settings.
+// Failed with that reason, and Rahul can resend from Settings.
 // Plain {name} / {role} / {senderName} / {company} placeholders are filled
-// in from the candidate + settings.
-const DEFAULT_SUBJECT = "You are shortlisted for the {role} role";
-const DEFAULT_BODY = "Hi {name},\n\nGood news — you have been shortlisted for the {role} role. Our hiring team will contact you soon about the next steps.\n\nThank you for applying.\n\n{senderName}";
-
-type EmailSettingsRow = typeof schema.emailSettings.$inferSelect;
-async function getSettings(ctx: Ctx): Promise<EmailSettingsRow> {
-  const db = ctx.db<typeof schema>();
-  const [row] = await db.select().from(schema.emailSettings).where(eq(schema.emailSettings.id, 1));
-  if (row) return row;
-  // First use: create the single settings row with defaults.
-  const fresh = { id: 1, senderEmail: "", senderName: "", companyName: "", autoSendEnabled: 1, subjectTemplate: DEFAULT_SUBJECT, bodyTemplate: DEFAULT_BODY, updatedAt: new Date() };
-  await db.insert(schema.emailSettings).values(fresh);
-  return fresh as EmailSettingsRow;
-}
-const fillTemplate = (tpl: string, c: CandRow, s: EmailSettingsRow) =>
-  tpl.replaceAll("{name}", c.name).replaceAll("{role}", c.role || "the role")
-     .replaceAll("{senderName}", s.senderName || s.companyName || "Hiring Team").replaceAll("{company}", s.companyName);
+// in from the candidate + settings (getSettings / fillTemplate are defined
+// above, with the rest of the Settings helpers).
 
 // Queue (once) + dispatch the shortlist email for a candidate. Safe to call
 // after every screening/status change: it no-ops unless the candidate is
@@ -284,7 +315,7 @@ export const Actions = {
       // Old views still work (shortlist / rejected / queue tabs).
       if (args.view === "shortlist") out = out.filter((c) => c.screeningStatus === "Suitable" || c.screeningStatus === "Manual Pass" || c.recruiterStatus === "Shortlisted");
       if (args.view === "rejected") out = out.filter((c) => c.screeningStatus === "Not Suitable" || c.recruiterStatus === "Rejected");
-      if (args.view === "queue") out = out.filter((c) => c.screeningStatus === "Pending" || c.screeningStatus === "No Resume");
+      if (args.view === "queue") out = out.filter((c) => c.screeningStatus === "Pending" || c.screeningStatus === "No Resume" || c.screeningStatus === "Needs Review");
       // --- Interviewer.AI Type filter ---
       const sevenDaysAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
       if (args.typeFilter === "Yet to Respond") out = out.filter((c) => c.candidateStatus === "New" || c.candidateStatus === "Sent");
@@ -337,7 +368,7 @@ export const Actions = {
         total: rows.length,
         suitable: rows.filter((r) => r.screeningStatus === "Suitable" || r.screeningStatus === "Manual Pass").length,
         notSuitable: rows.filter((r) => r.screeningStatus === "Not Suitable").length,
-        pending: rows.filter((r) => r.screeningStatus === "Pending" || r.screeningStatus === "No Resume").length,
+        pending: rows.filter((r) => r.screeningStatus === "Pending" || r.screeningStatus === "No Resume" || r.screeningStatus === "Needs Review").length,
         jobs: jobs.length, hired: byStage["Hired"] ?? 0,
         avgScore: cards.length ? Math.round((cards.reduce((s, c) => s + c.overall, 0) / cards.length) * 10) / 10 : 0,
         yetToRespond: rows.filter((r) => r.candidateStatus === "New" || r.candidateStatus === "Sent").length,
@@ -561,6 +592,18 @@ export const Actions = {
   }),
 
   // ---------- Candidate self-apply + track (candidate-facing, limited view) ----------
+  // The Apply page reads these three rules so it can show the closed
+  // message and mark resume / video required before the candidate starts.
+  getApplySettings: defineAction({
+    description: "Get the Candidate Apply rules from Settings: whether applications are open, whether a resume is required, and whether a video response is required or optional.",
+    request: z.object({}),
+    response: z.object({ applicationsOpen: z.boolean(), resumeRequired: z.boolean(), videoRequired: z.boolean() }),
+    async handler(ctx) {
+      const s = await getSettings(ctx);
+      return { applicationsOpen: !!s.applicationsOpen, resumeRequired: !!s.resumeRequired, videoRequired: s.videoMode === "required" };
+    },
+  }),
+
   // Apply: a candidate applies themselves. Same save + screening as the recruiter
   // form (Experience + Skill ONLY), but source is marked "Applied online".
   // Returns the Application ID the candidate needs on the Track page.
@@ -582,6 +625,12 @@ export const Actions = {
     response: z.object({ id: z.number(), role: z.string(), screeningStatus: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
+      // Candidate Apply rules from Settings — enforced here on the server
+      // too, so a closed / resume-required / video-required rule always holds.
+      const settings = await getSettings(ctx);
+      if (!settings.applicationsOpen) throw new Error("Applications are closed right now. Please check back later, or use Track to see an application you already sent.");
+      if (settings.resumeRequired && !args.resumeText.trim() && !args.resumeBase64) throw new Error("A resume is required for this application — please upload your resume file or paste your resume text.");
+      if (settings.videoMode === "required" && !args.videoBase64) throw new Error("A video response is required for this application — please attach a short video before submitting.");
       const [job] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, args.jobId));
       if (!job) throw new Error("Please choose a role — that role no longer exists.");
       const [row] = await db.insert(schema.candidates).values({
@@ -691,6 +740,9 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [job] = await db.select().from(schema.jobs).where(eq(schema.jobs.id, args.jobId));
       if (!job) throw new Error("Please choose a role — that role no longer exists.");
+      // Duplicate check can be turned off in Settings → AI Screening.
+      const settings = await getSettings(ctx);
+      const checkDuplicates = !!settings.duplicateCheckEnabled;
       const out = { shortlisted: [] as { name: string; score: number; emailStatus: string }[], rejected: [] as { name: string; reason: string }[], pending: [] as { name: string; reason: string }[], duplicates: [] as { name: string; detail: string }[] };
       for (const item of args.items) {
         const name = item.name.trim() || item.resumeFilename.replace(/\.[^.]+$/, "").replace(/[-_]+/g, " ").trim() || "Unnamed candidate";
@@ -698,13 +750,15 @@ export const Actions = {
         const phone = item.phone.trim();
         // Duplicate check against everyone already saved (including files
         // added earlier in this same batch, since we insert as we go).
-        const existing = await db.select().from(schema.candidates);
-        const dup = existing.find((c) =>
-          (email && c.email.trim().toLowerCase() === email) ||
-          (!email && phone && c.name.trim().toLowerCase() === name.toLowerCase() && c.phone.trim() === phone));
-        if (dup) {
-          out.duplicates.push({ name, detail: email ? `Same email as ${dup.name} (#${dup.id})` : `Same name + phone as ${dup.name} (#${dup.id})` });
-          continue;
+        if (checkDuplicates) {
+          const existing = await db.select().from(schema.candidates);
+          const dup = existing.find((c) =>
+            (email && c.email.trim().toLowerCase() === email) ||
+            (!email && phone && c.name.trim().toLowerCase() === name.toLowerCase() && c.phone.trim() === phone));
+          if (dup) {
+            out.duplicates.push({ name, detail: email ? `Same email as ${dup.name} (#${dup.id})` : `Same name + phone as ${dup.name} (#${dup.id})` });
+            continue;
+          }
         }
         const [row] = await db.insert(schema.candidates).values({
           name, email: item.email.trim(), phone, role: job.title, jobId: job.id,
@@ -736,13 +790,13 @@ export const Actions = {
     },
   }),
 
-  // ---------- Email Settings + auto shortlist email ----------
+  // ---------- Settings + auto shortlist email ----------
   getEmailSettings: defineAction({
-    description: "Get the Email Settings: office Gmail address, sender name, company, auto-send on/off, and the shortlist email templates, plus recent email log entries.",
+    description: "Get the Email Settings: office Gmail address, sender name, company, auto-send on/off, the shortlist email templates, whether Gmail looks connected, plus recent email log entries.",
     request: z.object({}),
     response: z.object({
       senderEmail: z.string(), senderName: z.string(), companyName: z.string(), autoSendEnabled: z.boolean(),
-      subjectTemplate: z.string(), bodyTemplate: z.string(),
+      subjectTemplate: z.string(), bodyTemplate: z.string(), gmailConnected: z.boolean(),
       logs: z.array(z.object({
         id: z.number(), candidateId: z.number(), candidateName: z.string(), candidateEmail: z.string(),
         role: z.string(), subject: z.string(), status: z.string(), error: z.string(), createdAt: z.string(),
@@ -755,6 +809,9 @@ export const Actions = {
       return {
         senderEmail: s.senderEmail, senderName: s.senderName, companyName: s.companyName,
         autoSendEnabled: !!s.autoSendEnabled, subjectTemplate: s.subjectTemplate, bodyTemplate: s.bodyTemplate,
+        // "Connected" is proven by real sends: once any email (shortlist or
+        // test) has been reported Sent from this Gmail, sending works.
+        gmailConnected: logs.some((l) => l.status === "Sent"),
         logs: logs.slice(0, 50).map((l) => ({
           id: l.id, candidateId: l.candidateId, candidateName: l.candidateName, candidateEmail: l.candidateEmail,
           role: l.role, subject: l.subject, status: l.status, error: l.error, createdAt: l.createdAt.toISOString(),
@@ -786,6 +843,84 @@ export const Actions = {
       }).where(eq(schema.emailSettings.id, 1));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // All Settings-page rules in one read/write pair (profile, AI Screening,
+  // Candidate Apply). The Gmail fields above stay in get/saveEmailSettings.
+  getAppSettings: defineAction({
+    description: "Get the Settings-page rules: profile name, AI screening rules (minimum shortlist score, auto-reject, duplicate check) and Candidate Apply rules (applications open, resume required, video required or optional).",
+    request: z.object({}),
+    response: z.object({
+      profileName: z.string(), minShortlistScore: z.number(),
+      autoRejectEnabled: z.boolean(), duplicateCheckEnabled: z.boolean(),
+      applicationsOpen: z.boolean(), resumeRequired: z.boolean(), videoMode: z.string(),
+    }),
+    async handler(ctx) {
+      const s = await getSettings(ctx);
+      return {
+        profileName: s.profileName, minShortlistScore: s.minShortlistScore,
+        autoRejectEnabled: !!s.autoRejectEnabled, duplicateCheckEnabled: !!s.duplicateCheckEnabled,
+        applicationsOpen: !!s.applicationsOpen, resumeRequired: !!s.resumeRequired, videoMode: s.videoMode || "optional",
+      };
+    },
+  }),
+
+  saveAppSettings: defineAction({
+    description: "Save the Settings-page rules: profile name, minimum shortlist score (0-100), auto-reject on/off, duplicate check on/off, applications open/closed, resume required on/off, video required or optional.",
+    request: z.object({
+      profileName: z.string().max(120).default(""),
+      minShortlistScore: z.number().int().min(0).max(100).default(70),
+      autoRejectEnabled: z.boolean().default(true),
+      duplicateCheckEnabled: z.boolean().default(true),
+      applicationsOpen: z.boolean().default(true),
+      resumeRequired: z.boolean().default(true),
+      videoMode: z.enum(["optional", "required"]).default("optional"),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await getSettings(ctx); // make sure the single row exists
+      await db.update(schema.emailSettings).set({
+        profileName: args.profileName, minShortlistScore: args.minShortlistScore,
+        autoRejectEnabled: args.autoRejectEnabled ? 1 : 0, duplicateCheckEnabled: args.duplicateCheckEnabled ? 1 : 0,
+        applicationsOpen: args.applicationsOpen ? 1 : 0, resumeRequired: args.resumeRequired ? 1 : 0,
+        videoMode: args.videoMode, updatedAt: new Date(),
+      }).where(eq(schema.emailSettings.id, 1));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // Test email: sends one short email TO the office Gmail FROM the office
+  // Gmail, through the same agent/Gmail path as shortlist emails. It lands
+  // in the email log (candidateId 0 = not a candidate), so Sent in the log
+  // also proves the Gmail connection works.
+  sendTestEmail: defineAction({
+    description: "Send a test email to the office Gmail saved in Settings, through the connected Gmail account, and record it in the email log.",
+    request: z.object({}),
+    response: z.object({ ok: z.literal(true), queued: z.boolean() }),
+    async handler(ctx): Promise<{ ok: true; queued: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const s = await getSettings(ctx);
+      if (!s.senderEmail.trim()) throw new Error("Add the office Gmail address first, then send a test email.");
+      const [log] = await db.insert(schema.emailLogs).values({
+        candidateId: 0, candidateName: "Test email", candidateEmail: s.senderEmail, role: "",
+        subject: "Test email — Interview Selection App",
+        body: `Hi ${s.senderName || "there"},\n\nThis is a test email from your Interview Selection App. If you received it, your office Gmail is connected and shortlist emails to candidates will send from this address.\n\n${s.companyName || ""}`,
+        status: "Queued", createdAt: new Date(), updatedAt: new Date(),
+      }).returning({ id: schema.emailLogs.id });
+      if (!log) return { ok: true, queued: false };
+      try {
+        await ctx.agent.spawnTask(
+          `Send one test email from the Interview Selection App. Call the app's getEmailJob action with emailLogId ${log.id} to get the recipient, subject, body and the office Gmail address it must come from. Send it with the Gmail connector (+send) from the connected Gmail account matching that office address; if Gmail is not connected, or no connected account matches the office address, do not send anything. Either way, finish by calling the app's markEmailResult action with emailLogId ${log.id}, status "Sent" if the email was actually sent, otherwise status "Failed" with a short plain reason (for example "Gmail not connected" or "Connected Gmail is a different address").`,
+          { expectsAction: "markEmailResult", dedupeKey: `test-email-${log.id}` },
+        );
+      } catch {
+        // Task could not start — the log stays Queued.
+      }
+      ctx.invalidateQueries();
+      return { ok: true, queued: true };
     },
   }),
 

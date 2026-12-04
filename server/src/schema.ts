@@ -70,9 +70,10 @@ export const candidates = sqliteTable("candidates", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
-// Email Settings tab: ONE row (id = 1) holding the office Gmail that
-// auto-emails go out from, plus the shortlist email template.
-// The actual sending is done by the user's agent through the Gmail
+// App Settings: ONE row (id = 1) holding ALL settings — the office Gmail
+// that auto-emails go out from + templates, the profile name, the AI
+// screening rules, and the Candidate Apply rules.
+// The actual email sending is done by the user's agent through the Gmail
 // account connected to Muse — this table only stores what Rahul typed.
 export const emailSettings = sqliteTable("email_settings", {
   id: integer("id").primaryKey(),
@@ -82,6 +83,16 @@ export const emailSettings = sqliteTable("email_settings", {
   autoSendEnabled: integer("auto_send_enabled").notNull().default(1), // 1 = on, 0 = off
   subjectTemplate: text("subject_template").notNull().default("You are shortlisted for the {role} role"),
   bodyTemplate: text("body_template").notNull().default(""),
+  // Profile (Settings top card)
+  profileName: text("profile_name").notNull().default(""),
+  // AI Screening rules (Settings card 2) — screening is Experience + Skill ONLY.
+  minShortlistScore: integer("min_shortlist_score").notNull().default(70), // 0–100; a match below this score is not shortlisted
+  autoRejectEnabled: integer("auto_reject_enabled").notNull().default(1), // 1 = unsuitable go straight to Rejected; 0 = they wait in To Screen as "Needs Review"
+  duplicateCheckEnabled: integer("duplicate_check_enabled").notNull().default(1), // 1 = bulk upload skips duplicates
+  // Candidate Apply rules (Settings card 3)
+  applicationsOpen: integer("applications_open").notNull().default(1), // 0 = Apply page shows a closed message
+  resumeRequired: integer("resume_required").notNull().default(1), // 1 = Apply must include a resume
+  videoMode: text("video_mode").notNull().default("optional"), // "optional" | "required"
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
