@@ -3,8 +3,10 @@
 //        Shortlist · To Screen · Video Responses · Add Candidate · Role form · Candidate detail ·
 //        Apply (candidate self-applies) · Track (candidate tracks only their own application) ·
 //        Bulk Upload (up to 20 resumes for one role) · Settings (⚙️ — profile card on top,
-//        then cards: 1. Office Gmail + templates + test email + log, 2. AI Screening rules
-//        (min score, auto-reject, duplicate check), 3. Candidate Apply rules; one Save button)
+//        then cards: Language (English + 12 Indian languages — changes the app's own
+//        menus/buttons/headings, applies instantly and is saved), 1. Office Gmail +
+//        templates + test email + log, 2. AI Screening rules (min score, auto-reject,
+//        duplicate check), 3. Candidate Apply rules; one Save button for the rest)
 // The ☰ menu in the TOP-LEFT corner opens a drawer to switch pages.
 // The drawer keeps the Muse sidebar layout: flat grouped list, small
 // section labels, thin line icons (no emoji), one soft pill highlight
@@ -20,6 +22,7 @@ import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { PdfViewer } from "@hatch/space-sdk/pdf";
 import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
 import { api, type ApiResponse } from "./api";
+import { LANGUAGES, LangContext, tr, useLang, type LangCode, type TKey } from "./i18n";
 import type { Actions } from "../../server/src/actions";
 
 const FIELDS = actionFields<typeof Actions>();
@@ -82,6 +85,7 @@ const MENU_ICONS: Record<string, ReactNode> = {
   apply: (<><path d="M14.5 4.5h-8A2 2 0 0 0 4.5 6.5v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-8" /><path d="M18.8 3.2a1.8 1.8 0 0 1 2.5 2.5l-9.3 9.3-3.7 1 1-3.7 9.5-9.1z" /></>),
   track: (<><path d="M12 21s-6.5-5.3-6.5-10.5a6.5 6.5 0 0 1 13 0C18.5 15.7 12 21 12 21z" /><circle cx="12" cy="10.3" r="2.3" /></>),
   settings: (<><path d="M4.5 7h8M17.5 7h2M4.5 12h3M12.5 12h7M4.5 17h11" /><circle cx="15" cy="7" r="2.2" /><circle cx="10" cy="12" r="2.2" /><circle cx="18" cy="17" r="2.2" /></>),
+  globe: (<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5s-1.3 6.2-3.8 8.5c-2.5-2.3-3.8-5.2-3.8-8.5s1.3-6.2 3.8-8.5z" /></>),
   mail: (<><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M3.8 7.2L12 13l8.2-5.8" /></>),
   ai: (<><rect x="5" y="5" width="14" height="14" rx="3" /><path d="M9 2.8V5M15 2.8V5M9 19v2.2M15 19v2.2M2.8 9H5M2.8 15H5M19 9h2.2M19 15h2.2" /><circle cx="12" cy="12" r="2.2" /></>),
   logout: (<><path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14M10 8l-4 4 4 4M6 12h11" /></>),
@@ -138,11 +142,13 @@ async function shareCandidate(id: number, setMsg: (m: string) => void) {
 
 // ---------- Login page (local device gate — remembered on this device only) ----------
 function LoginPage({ onLogin }: { onLogin: (email: string) => void }) {
+  const lang = useLang();
+  const t = (k: TKey, v?: Record<string, string | number>) => tr(lang, k, v);
   const [email, setEmail] = useState(""); const [pw, setPw] = useState(""); const [err, setErr] = useState("");
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr("Enter a valid email address"); return; }
-    if (pw.length < 4) { setErr("Password needs at least 4 characters"); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) { setErr(t("errValidEmail")); return; }
+    if (pw.length < 4) { setErr(t("errPassword")); return; }
     localStorage.setItem("isa_user", email.trim());
     onLogin(email.trim());
   };
@@ -151,15 +157,15 @@ function LoginPage({ onLogin }: { onLogin: (email: string) => void }) {
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
       <form onSubmit={submit} className="w-full max-w-sm rounded-3xl bg-[var(--surface)] p-6 shadow-lg">
         <div className="flex h-14 w-14 items-center justify-center rounded-2xl bg-[var(--accent)] text-2xl text-white">✓</div>
-        <h1 className="font-serif-dossier mt-4 text-3xl font-bold">Welcome back</h1>
-        <p className="mt-1 text-sm text-[var(--dim)]">Sign in to your hiring workspace. AI screens resumes on Experience + Skills only — only matches reach your shortlist.</p>
-        <label className={labelCls} htmlFor="login-email">Email</label>
+        <h1 className="font-serif-dossier mt-4 text-3xl font-bold">{t("welcomeBack")}</h1>
+        <p className="mt-1 text-sm text-[var(--dim)]">{t("loginSub")}</p>
+        <label className={labelCls} htmlFor="login-email">{t("email")}</label>
         <input id="login-email" type="email" autoComplete="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@company.com" />
-        <label className={labelCls} htmlFor="login-pw">Password</label>
+        <label className={labelCls} htmlFor="login-pw">{t("password")}</label>
         <input id="login-pw" type="password" autoComplete="current-password" className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Your password" />
         {err && <p className="mt-2 text-sm font-medium text-red-700">{err}</p>}
-        <button type="submit" className="mt-5 w-full rounded-full bg-[var(--accent)] py-3 font-bold text-white">Sign in →</button>
-        <p className="mt-3 text-center text-xs text-[var(--dim)]">This sign-in is remembered on this device only. Use Log out in the ☰ menu to lock it again.</p>
+        <button type="submit" className="mt-5 w-full rounded-full bg-[var(--accent)] py-3 font-bold text-white">{t("signIn")}</button>
+        <p className="mt-3 text-center text-xs text-[var(--dim)]">{t("loginNote")}</p>
       </form>
     </div>
   );
@@ -598,9 +604,12 @@ function BulkUpload({ jobs, onCreateRole, onGo }: { jobs: Job[]; onCreateRole: (
 }
 
 // ---------- Settings page ----------
-// One clean page of cards, all saved by the single "Save Settings" button
-// at the bottom:
+// One clean page of cards, saved by the single "Save Settings" button at
+// the bottom — except Language, which applies and saves the moment it is
+// picked (its own setLanguage action, so it can never reset other fields):
 //   • Profile card (top) — your name, company name, signed-in email, Log out.
+//   • Language card — English + 12 Indian languages for the app's own
+//        menus, buttons and headings. Candidate data is never translated.
 //   • 1. Office Gmail — the Gmail candidate emails are sent FROM, connected
 //        status, auto-send toggle, templates, test email, email log + Resend.
 //        Sending goes through the Gmail account connected to Muse, so the
@@ -655,6 +664,8 @@ function SettingRow({ label, hint, children }: { label: string; hint?: string; c
 
 function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLogout: () => void; onOpenCandidate: (id: number) => void }) {
   const qc = useQueryClient();
+  const lang = useLang();
+  const t = (k: TKey, v?: Record<string, string | number>) => tr(lang, k, v);
   const emailQ = useQuery({ queryKey: ["email-settings"], queryFn: () => api.getEmailSettings({}) });
   const appQ = useQuery({ queryKey: ["app-settings"], queryFn: () => api.getAppSettings({}) });
   // Gmail card fields
@@ -666,6 +677,9 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
   const [autoReject, setAutoReject] = useState(true); const [dupCheck, setDupCheck] = useState(true);
   const [appsOpen, setAppsOpen] = useState(true); const [resumeReq, setResumeReq] = useState(true);
   const [videoMode, setVideoMode] = useState("optional");
+  // Language is NOT part of the big Save below — it has its own action and
+  // applies the moment a language is picked in the Language card.
+  const [langSel, setLangSel] = useState<string>("en");
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   // Fill each form once its settings load (and don't overwrite typing afterwards).
   const [filledEmail, setFilledEmail] = useState(false);
@@ -682,6 +696,7 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
       setProfileName(appQ.data.profileName); setMinScore(String(appQ.data.minShortlistScore));
       setAutoReject(appQ.data.autoRejectEnabled); setDupCheck(appQ.data.duplicateCheckEnabled);
       setAppsOpen(appQ.data.applicationsOpen); setResumeReq(appQ.data.resumeRequired); setVideoMode(appQ.data.videoMode);
+      setLangSel(appQ.data.language || "en");
       setFilledApp(true);
     }
   }, [appQ.data, filledApp]);
@@ -695,8 +710,16 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
         applicationsOpen: appsOpen, resumeRequired: resumeReq, videoMode: videoMode as "optional",
       });
     },
-    onSuccess: () => { qc.invalidateQueries(); setMsg("Settings saved"); setTimeout(() => setMsg(""), 3000); },
+    onSuccess: () => { qc.invalidateQueries(); setMsg(t("settingsSaved")); setTimeout(() => setMsg(""), 3000); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Could not save settings"),
+  });
+  // Picking a language saves it right away; invalidating refreshes the
+  // app-settings query, so the whole app (this page included) re-renders
+  // in the new language without waiting for the Save button.
+  const setLanguage = useMutation({
+    mutationFn: async (code: string) => await api.setLanguage({ language: code as "en" }),
+    onSuccess: () => qc.invalidateQueries(),
+    onError: (e) => setErr(e instanceof Error ? e.message : "Could not save the language"),
   });
   const test = useMutation({
     mutationFn: async () => await api.sendTestEmail({}),
@@ -725,24 +748,35 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
         <div className="flex items-center gap-3">
           <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] font-bold text-white">{initials(profileName || user.split("@")[0] || user)}</span>
           <div className="min-w-0">
-            <h2 className="font-serif-dossier text-2xl font-bold leading-tight">Settings</h2>
-            <p className="truncate text-sm text-[var(--dim)]">Signed in as <b>{user}</b> on this device</p>
+            <h2 className="font-serif-dossier text-2xl font-bold leading-tight">{t("settings")}</h2>
+            <p className="truncate text-sm text-[var(--dim)]">{t("signedInAs", { user })}</p>
           </div>
         </div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div><label className={labelCls} htmlFor="set-name">Your name</label>
+          <div><label className={labelCls} htmlFor="set-name">{t("yourName")}</label>
             <input id="set-name" className={inputCls} {...FIELDS.saveAppSettings.profileName} value={profileName} onChange={(e) => setProfileName(e.target.value)} placeholder="e.g. Rahul Sharma" /></div>
-          <div><label className={labelCls} htmlFor="set-company">Company name</label>
+          <div><label className={labelCls} htmlFor="set-company">{t("companyName")}</label>
             <input id="set-company" className={inputCls} {...FIELDS.saveEmailSettings.companyName} value={company} onChange={(e) => setCompany(e.target.value)} placeholder="e.g. Acme Ltd" /></div>
         </div>
-        <button type="button" onClick={onLogout} aria-label="Log out" className="mt-4 rounded-full bg-red-800 px-5 py-2 font-semibold text-white">Log out</button>
-        <p className="mt-2 text-xs text-[var(--dim)]">Logging out locks this device — you will need to sign in again to open your hiring workspace.</p>
+        <button type="button" onClick={onLogout} aria-label={t("logOut")} className="mt-4 rounded-full bg-red-800 px-5 py-2 font-semibold text-white">{t("logOut")}</button>
+        <p className="mt-2 text-xs text-[var(--dim)]">{t("logoutHint")}</p>
+      </div>
+
+      {/* ===== Language card — applies + saves the moment a language is picked ===== */}
+      <div className={cardCls}>
+        <SettingsCardHead icon="globe" title={t("language")} sub={t("appLanguage")} />
+        <label className={labelCls} htmlFor="set-language">{t("appLanguage")}</label>
+        <select id="set-language" className={inputCls} value={langSel} disabled={setLanguage.isPending}
+          onChange={(e) => { setLangSel(e.target.value); setLanguage.mutate(e.target.value); }}>
+          {LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.code === "en" ? l.native : `${l.native} — ${l.name}`}</option>)}
+        </select>
+        <p className="mt-2 text-sm text-[var(--dim)]">{t("languageHint")}</p>
       </div>
 
       {/* ===== Card 1: Office Gmail ===== */}
       <div className={cardCls}>
         <div className="flex items-start justify-between gap-3">
-          <SettingsCardHead icon="mail" title="Office Gmail" sub="Emails to shortlisted candidates are sent from this Gmail" />
+          <SettingsCardHead icon="mail" title={t("officeGmail")} sub="Emails to shortlisted candidates are sent from this Gmail" />
           <span className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold ${!email.trim() ? "bg-[var(--surface2)] text-[var(--dim)]" : connected ? "bg-[var(--accent)] text-white" : "bg-amber-500 text-white"}`}>{gmailStatus}</span>
         </div>
         <p className="mt-3 text-sm text-[var(--dim)]">When a candidate is <b>shortlisted</b> — by AI screening or when you shortlist them — the app automatically emails them from this Gmail. No email is ever sent to rejected candidates.</p>
@@ -790,7 +824,7 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
 
       {/* ===== Card 2: AI Screening ===== */}
       <div className={cardCls}>
-        <SettingsCardHead icon="ai" title="AI Screening" sub="How resumes are screened before they reach you" />
+        <SettingsCardHead icon="ai" title={t("aiScreening")} sub="How resumes are screened before they reach you" />
         <div className="mt-3 rounded-xl bg-[var(--surface2)] p-3 text-sm">
           <p><b>Screening rule:</b> AI checks <b>Experience + Skill only</b> — the role's required experience and required skills. Location, education and everything else are <b>never</b> used.</p>
         </div>
@@ -809,7 +843,7 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
 
       {/* ===== Card 3: Candidate Apply ===== */}
       <div className={cardCls}>
-        <SettingsCardHead icon="apply" title="Candidate Apply" sub="Rules for the Apply for a Role page candidates use" />
+        <SettingsCardHead icon="apply" title={t("candidateApply")} sub="Rules for the Apply for a Role page candidates use" />
         <div className="mt-2">
           <SettingRow label="Applications open" hint="Off: the Apply page shows a clear “Applications are closed” message and no application can be submitted. Track keeps working.">
             <Toggle checked={appsOpen} onChange={setAppsOpen} label="Applications open" />
@@ -830,7 +864,7 @@ function SettingsPage({ user, onLogout, onOpenCandidate }: { user: string; onLog
 
       {msg && <p className="rounded-lg bg-[var(--surface2)] p-3 text-sm font-medium">{msg}</p>}
       {err && <p className="text-sm font-medium text-red-700">{err}</p>}
-      <button type="submit" className={`${primaryBtn} w-full py-3`} disabled={save.isPending}>{save.isPending ? "Saving settings…" : "Save Settings"}</button>
+      <button type="submit" className={`${primaryBtn} w-full py-3`} disabled={save.isPending}>{save.isPending ? t("savingSettings") : t("saveSettings")}</button>
     </form>
   );
 }
@@ -985,12 +1019,13 @@ function FiltersForm({ f, setF }: { f: Filters; setF: (f: Filters) => void }) {
 
 // ---------- Pages ----------
 type View = "dashboard" | "candidates" | "filters" | "roles" | "rejected" | "shortlist" | "queue" | "videos" | "add-candidate" | "role-form" | "detail" | "apply" | "track" | "bulk" | "settings";
-const PAGE_TITLES: Record<View, string> = {
-  dashboard: "Interview Dashboard", candidates: "Candidates", filters: "Filters", roles: "Roles",
-  rejected: "Rejected by AI", shortlist: "Shortlist", queue: "To Screen", videos: "Video Responses",
-  "add-candidate": "Add Candidate", "role-form": "Role", detail: "Candidate",
-  apply: "Apply for a Role", track: "Track Your Application",
-  bulk: "Bulk Resume Upload", settings: "Settings",
+// Page titles are translation keys, so the top bar follows the saved language.
+const PAGE_TITLE_KEYS: Record<View, TKey> = {
+  dashboard: "dashboard", candidates: "candidates", filters: "filters", roles: "roles",
+  rejected: "rejectedByAI", shortlist: "shortlist", queue: "toScreen", videos: "videoResponses",
+  "add-candidate": "addCandidate", "role-form": "role", detail: "candidate",
+  apply: "applyForRole", track: "trackTitle",
+  bulk: "bulkTitle", settings: "settings",
 };
 
 export function App() {
@@ -1007,6 +1042,16 @@ export function App() {
   const qc = useQueryClient();
   const stats = useQuery({ queryKey: ["stats"], queryFn: () => api.getStats({}), enabled: !!user });
   const jobs = useQuery({ queryKey: ["jobs"], queryFn: () => api.listJobs({}), enabled: !!user });
+  // App language (Settings → Language card). Read even before sign-in so
+  // the login page is translated too; "en" until it loads.
+  const appSettings = useQuery({ queryKey: ["app-settings"], queryFn: () => api.getAppSettings({}) });
+  const lang: LangCode = (LANGUAGES.some((l) => l.code === appSettings.data?.language) ? appSettings.data?.language : "en") as LangCode;
+  const t = (k: TKey, v?: Record<string, string | number>) => tr(lang, k, v);
+  // Urdu reads right-to-left: flip the page direction with the language.
+  useEffect(() => {
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ur" ? "rtl" : "ltr";
+  }, [lang]);
 
   // Which server "view" + filters each list page uses.
   const listView = view === "shortlist" || view === "queue" || view === "rejected" ? view : undefined;
@@ -1026,7 +1071,7 @@ export function App() {
   const delJob = useMutation({ mutationFn: async (id: number) => await api.deleteJob({ id }), onSuccess: () => qc.invalidateQueries() });
   const metaQuick = useMutation({ mutationFn: async (p: { id: number; recruiterStatus: string }) => await api.updateCandidateMeta({ id: p.id, recruiterStatus: p.recruiterStatus as "" }), onSuccess: () => qc.invalidateQueries() });
 
-  if (!user) return <LoginPage onLogin={setUser} />;
+  if (!user) return (<LangContext.Provider value={lang}><LoginPage onLogin={setUser} /></LangContext.Provider>);
   const logout = () => { localStorage.removeItem("isa_user"); setUser(null); };
 
   // Go to a page and close the drawer. Opening Filters copies the applied filters into the draft.
@@ -1040,23 +1085,23 @@ export function App() {
   // labels, flat rows, Settings + Log out pinned at the drawer bottom
   // (Settings directly above Log out, as before).
   const menuItems: { key: string; section: string; icon: string; label: string; count?: number; page: View; preset?: Filters }[] = [
-    { key: "dashboard", section: "Hiring", icon: "dashboard", label: "Interview Dashboard", page: "dashboard" },
-    { key: "candidates", section: "Hiring", icon: "candidates", label: "Candidates", count: stats.data?.total, page: "candidates", preset: EMPTY_FILTERS },
-    { key: "filters", section: "Hiring", icon: "filters", label: "Filters", page: "filters" },
-    { key: "shortlist", section: "Hiring", icon: "shortlist", label: "Shortlist", count: stats.data?.suitable, page: "shortlist" },
-    { key: "queue", section: "Hiring", icon: "queue", label: "To Screen", count: stats.data?.pending, page: "queue" },
-    { key: "rejected", section: "Hiring", icon: "rejected", label: "Rejected by AI", count: stats.data?.notSuitable, page: "rejected" },
-    { key: "kiv", section: "Hiring", icon: "kiv", label: "KIVed (Keep In View)", count: stats.data?.kiv, page: "candidates", preset: { ...EMPTY_FILTERS, recStatus: "KIVed" } },
-    { key: "newresp", section: "Hiring", icon: "newresp", label: "New Responses", count: stats.data?.newResponses, page: "candidates", preset: { ...EMPTY_FILTERS, type: "New Responses" } },
-    { key: "videos", section: "Hiring", icon: "videos", label: "Video Responses", count: stats.data?.withVideo, page: "videos" },
-    { key: "roles", section: "Manage", icon: "roles", label: "Roles", count: stats.data?.jobs, page: "roles" },
-    { key: "addcand", section: "Manage", icon: "addcand", label: "Add Candidate", page: "add-candidate" },
-    { key: "bulk", section: "Manage", icon: "bulk", label: "Bulk Upload (up to 20)", page: "bulk" },
-    { key: "addrole", section: "Manage", icon: "addrole", label: "New Role", page: "role-form" },
-    { key: "apply", section: "For Candidates", icon: "apply", label: "Apply for a Role", page: "apply" },
-    { key: "track", section: "For Candidates", icon: "track", label: "Track Application", page: "track" },
+    { key: "dashboard", section: t("secHiring"), icon: "dashboard", label: t("dashboard"), page: "dashboard" },
+    { key: "candidates", section: t("secHiring"), icon: "candidates", label: t("candidates"), count: stats.data?.total, page: "candidates", preset: EMPTY_FILTERS },
+    { key: "filters", section: t("secHiring"), icon: "filters", label: t("filters"), page: "filters" },
+    { key: "shortlist", section: t("secHiring"), icon: "shortlist", label: t("shortlist"), count: stats.data?.suitable, page: "shortlist" },
+    { key: "queue", section: t("secHiring"), icon: "queue", label: t("toScreen"), count: stats.data?.pending, page: "queue" },
+    { key: "rejected", section: t("secHiring"), icon: "rejected", label: t("rejectedByAI"), count: stats.data?.notSuitable, page: "rejected" },
+    { key: "kiv", section: t("secHiring"), icon: "kiv", label: t("kived"), count: stats.data?.kiv, page: "candidates", preset: { ...EMPTY_FILTERS, recStatus: "KIVed" } },
+    { key: "newresp", section: t("secHiring"), icon: "newresp", label: t("newResponses"), count: stats.data?.newResponses, page: "candidates", preset: { ...EMPTY_FILTERS, type: "New Responses" } },
+    { key: "videos", section: t("secHiring"), icon: "videos", label: t("videoResponses"), count: stats.data?.withVideo, page: "videos" },
+    { key: "roles", section: t("secManage"), icon: "roles", label: t("roles"), count: stats.data?.jobs, page: "roles" },
+    { key: "addcand", section: t("secManage"), icon: "addcand", label: t("addCandidate"), page: "add-candidate" },
+    { key: "bulk", section: t("secManage"), icon: "bulk", label: t("bulkUpload"), page: "bulk" },
+    { key: "addrole", section: t("secManage"), icon: "addrole", label: t("newRole"), page: "role-form" },
+    { key: "apply", section: t("secForCandidates"), icon: "apply", label: t("applyForRole"), page: "apply" },
+    { key: "track", section: t("secForCandidates"), icon: "track", label: t("trackApplication"), page: "track" },
   ];
-  const MENU_SECTIONS = ["Hiring", "Manage", "For Candidates"];
+  const MENU_SECTIONS = [t("secHiring"), t("secManage"), t("secForCandidates")];
   // Which drawer row is "current": preset rows (KIVed / New Responses) are
   // current only when their filter is the one applied on the Candidates page.
   const menuActive = (m: (typeof menuItems)[number]) => {
@@ -1101,6 +1146,7 @@ export function App() {
   const maxStage = Math.max(1, ...(stats.data ? Object.values(stats.data.byStage) : [1]));
 
   return (
+    <LangContext.Provider value={lang}>
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <SafeAreaTopScrim backgroundColor="var(--bg)" />
 
@@ -1110,10 +1156,10 @@ export function App() {
           <button type="button" aria-label="Open menu" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}
             className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--surface2)] text-[var(--text)]"><MenuIcon name="menu" size={22} /></button>
           <div className="min-w-0 flex-1">
-            <h1 className="font-serif-dossier truncate text-xl font-bold leading-tight">{PAGE_TITLES[view]}</h1>
-            <p className="truncate text-xs text-[var(--dim)]">AI screens on Experience + Skills only</p>
+            <h1 className="font-serif-dossier truncate text-xl font-bold leading-tight">{t(PAGE_TITLE_KEYS[view])}</h1>
+            <p className="truncate text-xs text-[var(--dim)]">{t("tagline")}</p>
           </div>
-          <span className="hidden shrink-0 rounded-full bg-[var(--surface2)] px-3 py-1 text-xs font-bold sm:block">{stats.data?.total ?? 0} candidates · {stats.data?.suitable ?? 0} shortlisted</span>
+          <span className="hidden shrink-0 rounded-full bg-[var(--surface2)] px-3 py-1 text-xs font-bold sm:block">{t("chipText", { total: stats.data?.total ?? 0, shortlisted: stats.data?.suitable ?? 0 })}</span>
           {/* Settings + Log out are NOT in the top bar (removed at Rahul's
               request) — they live in the ☰ drawer menu, pinned at its
               bottom, Settings directly above Log out. */}
@@ -1168,11 +1214,11 @@ export function App() {
               <button type="button" onClick={() => go("settings")} aria-current={view === "settings" ? "page" : undefined}
                 className={`flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[15px] ${view === "settings" ? "bg-[var(--d-active)] font-semibold" : "font-medium hover:bg-[var(--d-hover)]"}`}>
                 <span className={view === "settings" ? "text-[var(--accent)]" : "text-[var(--d-dim)]"}><MenuIcon name="settings" /></span>
-                <span className="flex-1">Settings</span>
+                <span className="flex-1">{t("settings")}</span>
                 {!!stats.data?.emailAttention && <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-red-700 px-1.5 text-[11px] font-bold text-white">{stats.data.emailAttention}</span>}
               </button>
-              <button type="button" onClick={logout} aria-label="Log out" className="flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[15px] font-medium text-red-700 hover:bg-[var(--d-hover)] dark:text-red-400">
-                <span><MenuIcon name="logout" /></span><span className="flex-1">Log out</span>
+              <button type="button" onClick={logout} aria-label={t("logOut")} className="flex w-full items-center gap-3 rounded-[10px] px-3 py-2.5 text-left text-[15px] font-medium text-red-700 hover:bg-[var(--d-hover)] dark:text-red-400">
+                <span><MenuIcon name="logout" /></span><span className="flex-1">{t("logOut")}</span>
               </button>
             </div>
           </nav>
@@ -1189,18 +1235,18 @@ export function App() {
           <section className="space-y-4">
             <div className="rounded-3xl bg-[var(--accent)] p-5 text-white shadow-md">
               <div className="grid grid-cols-4 gap-2 text-center">
-                {[[`${stats.data?.jobs ?? 0}`, "Roles"], [`${stats.data?.total ?? 0}`, "Candidates"], [`${stats.data?.suitable ?? 0}`, "Shortlisted"], [`${stats.data?.hired ?? 0}`, "Hired"]].map(([n, l]) => (
+                {[[`${stats.data?.jobs ?? 0}`, t("roles")], [`${stats.data?.total ?? 0}`, t("candidates")], [`${stats.data?.suitable ?? 0}`, t("shortlist")], [`${stats.data?.hired ?? 0}`, t("hired")]].map(([n, l]) => (
                   <div key={l} className="rounded-2xl bg-white/15 p-3"><p className="font-serif-dossier text-2xl font-bold">{n}</p><p className="text-xs text-white/80">{l}</p></div>
                 ))}
               </div>
               <div className="mt-2 grid grid-cols-4 gap-2 text-center">
-                {[[`${stats.data?.yetToRespond ?? 0}`, "Yet to Respond"], [`${stats.data?.responded ?? 0}`, "Responded"], [`${stats.data?.rated ?? 0}`, "Rated"], [`${stats.data?.newResponses ?? 0}`, "New Responses"]].map(([n, l]) => (
+                {[[`${stats.data?.yetToRespond ?? 0}`, t("yetToRespond")], [`${stats.data?.responded ?? 0}`, t("responded")], [`${stats.data?.rated ?? 0}`, t("rated")], [`${stats.data?.newResponses ?? 0}`, t("newResponses")]].map(([n, l]) => (
                   <div key={l} className="rounded-2xl bg-white/15 p-3"><p className="font-serif-dossier text-xl font-bold">{n}</p><p className="text-xs text-white/80">{l}</p></div>
                 ))}
               </div>
             </div>
             <div className={cardCls}>
-              <h2 className="font-serif-dossier text-lg font-bold">Pipeline by stage</h2>
+              <h2 className="font-serif-dossier text-lg font-bold">{t("pipelineByStage")}</h2>
               <div className="mt-3 space-y-2">
                 {STAGES.map((s) => (
                   <div key={s} className="flex items-center gap-3 text-sm"><span className="w-20 shrink-0 font-semibold">{s}</span>
@@ -1210,26 +1256,26 @@ export function App() {
               </div>
               <p className="mt-3 text-sm text-[var(--dim)]">Avg interview score {stats.data?.avgScore || "—"}/5 · KIVed {stats.data?.kiv ?? 0} · With video {stats.data?.withVideo ?? 0} · Auto-rejected {stats.data?.notSuitable ?? 0} · ✉ Shortlist emails sent {stats.data?.emailSent ?? 0}{(stats.data?.emailAttention ?? 0) > 0 ? ` · ${stats.data?.emailAttention} email(s) queued/failed — check Settings` : ""}</p>
               <div className="mt-3 flex flex-wrap gap-2">
-                <button type="button" className="rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-semibold" onClick={() => go("bulk")}>📚 Bulk upload resumes</button>
-                <button type="button" className="rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-semibold" onClick={() => go("settings")}>⚙️ Settings — Gmail for candidate emails</button>
+                <button type="button" className="rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-semibold" onClick={() => go("bulk")}>📚 {t("bulkUploadResumes")}</button>
+                <button type="button" className="rounded-full bg-[var(--surface2)] px-4 py-2 text-sm font-semibold" onClick={() => go("settings")}>⚙️ {t("settingsGmailLink")}</button>
               </div>
             </div>
             <div className="grid gap-4 sm:grid-cols-2">
               <div className={cardCls}>
-                <h3 className="font-serif-dossier font-bold">Candidate Status</h3>
+                <h3 className="font-serif-dossier font-bold">{t("candidateStatus")}</h3>
                 {CAND_STATUSES.map((s) => <p key={s} className="mt-1.5 flex justify-between text-sm"><span>{s}</span><b>{stats.data?.byCandidateStatus[s] ?? 0}</b></p>)}
               </div>
               <div className={cardCls}>
-                <h3 className="font-serif-dossier font-bold">Recruiter Status</h3>
+                <h3 className="font-serif-dossier font-bold">{t("recruiterStatus")}</h3>
                 {REC_STATUSES.map((s) => <p key={s} className="mt-1.5 flex justify-between text-sm"><span>{s}</span><b>{stats.data?.byRecruiterStatus[s] ?? 0}</b></p>)}
-                <p className="mt-1.5 flex justify-between text-sm"><span>No status set</span><b>{stats.data?.byRecruiterStatus["None"] ?? 0}</b></p>
+                <p className="mt-1.5 flex justify-between text-sm"><span>{t("noStatusSet")}</span><b>{stats.data?.byRecruiterStatus["None"] ?? 0}</b></p>
               </div>
             </div>
             <div>
-              <h3 className="font-serif-dossier mb-2 text-lg font-bold">Recent candidates</h3>
+              <h3 className="font-serif-dossier mb-2 text-lg font-bold">{t("recentCandidates")}</h3>
               <div className="space-y-3">{(allCands.data?.candidates ?? []).slice(0, 5).map(renderCandidate)}</div>
-              {(allCands.data?.candidates.length ?? 0) === 0 && <p className={`${cardCls} text-sm`}>No candidates yet. Open the ☰ menu (top-left) → Add Candidate, or create a Role first.</p>}
-              {(allCands.data?.candidates.length ?? 0) > 0 && <button type="button" className={`${primaryBtn} mt-3`} onClick={() => { setFilters(EMPTY_FILTERS); go("candidates"); }}>See all candidates →</button>}
+              {(allCands.data?.candidates.length ?? 0) === 0 && <p className={`${cardCls} text-sm`}>{t("noCandidatesYet")}</p>}
+              {(allCands.data?.candidates.length ?? 0) > 0 && <button type="button" className={`${primaryBtn} mt-3`} onClick={() => { setFilters(EMPTY_FILTERS); go("candidates"); }}>{t("seeAllCandidates")}</button>}
             </div>
           </section>
         ) : view === "filters" ? (
@@ -1302,11 +1348,11 @@ export function App() {
               </div>
             )}
             <div className="flex gap-2">
-              <input aria-label="Search candidates" className={inputCls} placeholder="Search name, role, email…" value={search} onChange={(e) => setSearch(e.target.value)} />
-              <button type="button" className={`shrink-0 ${primaryBtn}`} onClick={() => go("add-candidate")}>+ Candidate</button>
+              <input aria-label={t("searchCandidates")} className={inputCls} placeholder={t("searchCandidates")} value={search} onChange={(e) => setSearch(e.target.value)} />
+              <button type="button" className={`shrink-0 ${primaryBtn}`} onClick={() => go("add-candidate")}>{t("addCandidateShort")}</button>
             </div>
-            {cands.isPending && <p>Loading…</p>}
-            <p className="text-sm text-[var(--dim)]">{shownCands.length} candidate{shownCands.length === 1 ? "" : "s"} shown — tap a card to open, or Share / KIV / Shortlist right from here.</p>
+            {cands.isPending && <p>{t("loading")}</p>}
+            <p className="text-sm text-[var(--dim)]">{shownCands.length} {t("candidatesShown")}</p>
             {shownCands.map(renderCandidate)}
             {shownCands.length === 0 && !cands.isPending && (
               <p className={`${cardCls} text-sm`}>
@@ -1319,5 +1365,6 @@ export function App() {
         )}
       </main>
     </div>
+    </LangContext.Provider>
   );
 }

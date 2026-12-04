@@ -31,7 +31,14 @@ The app is split into separate pages, opened from the ☰ menu in the top-left c
 - **Candidate Apply** — candidates apply themselves: pick a role, enter name, email and phone, upload a resume and an optional video, and get an Application ID. AI screening runs on experience and skill only.
 - **Candidate Track** — candidates enter their email and Application ID to see only their own status and stage. It never shows scores, notes, or other candidates.
 - **Bulk Upload** — pick the role once, then upload up to 20 resumes at once. Each one is screened on experience and skill only; duplicates are skipped by email (or name + phone) and listed, with a summary of Shortlisted, Rejected by AI, To Screen, and skipped duplicates.
-- **Settings** — grouped cards with one Save button: a Profile card; an Office Gmail card (office Gmail that sends emails to candidates, sender/company name, auto-send on or off, editable email subject and message, email log with Resend); an AI Screening card (Experience + Skill only, minimum shortlist score — 70% by default, auto-reject on/off with Needs Review when off, duplicate check on/off); and a Candidate Apply card (applications open/closed, resume required, video optional/required). When a candidate is shortlisted, one email is automatically queued/sent from the office Gmail. Settings and Log out are in the ☰ menu, with Settings directly above Log out.
+- **Settings** — grouped cards with one Save button: a Profile card; a Language card (see Language below); an Office Gmail card (office Gmail that sends emails to candidates, sender/company name, auto-send on or off, editable email subject and message, email log with Resend); an AI Screening card (Experience + Skill only, minimum shortlist score — 70% by default, auto-reject on/off with Needs Review when off, duplicate check on/off); and a Candidate Apply card (applications open/closed, resume required, video optional/required). When a candidate is shortlisted, one email is automatically queued/sent from the office Gmail. Settings and Log out are in the ☰ menu, with Settings directly above Log out.
+
+
+## Language
+
+Settings has a **Language** card under the Profile card, with 13 languages: English, Hindi, Bengali, Telugu, Marathi, Tamil, Urdu, Gujarati, Kannada, Malayalam, Odia, Punjabi, and Assamese. The choice is saved on the server, so it stays after reload. Urdu switches the app to right-to-left layout.
+
+Translated in this pass: the app chrome and menu, page and dashboard labels, the login page, and the Settings labels. Long Settings explanation paragraphs and form-heavy pages remain in English for now. Candidate data, resumes, role titles, and AI screening results are never translated — only the app's own fixed wording changes.
 
 ## Filters
 
@@ -61,7 +68,7 @@ You can also share a candidate profile directly from the filtered list or the de
 
 - Purple theme, with a top-left hamburger menu that opens a left drawer in the same purple theme, grouped into HIRING / MANAGE / FOR CANDIDATES sections, with Settings directly above Log out
 - Separate pages instead of everything on one long page
-- Code is kept minimal and easy to read, with clear comments — one schema file, one actions file, and one App file, with plain structure and no unnecessary abstractions
+- Code is kept minimal and easy to read, with clear comments — one schema file, one actions file, one App file, and one i18n translation file, with plain structure and no unnecessary abstractions
 
 ## Status
 

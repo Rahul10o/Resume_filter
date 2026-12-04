@@ -88,7 +88,7 @@ async function getSettings(ctx: Ctx): Promise<EmailSettingsRow> {
     id: 1, senderEmail: "", senderName: "", companyName: "", autoSendEnabled: 1,
     subjectTemplate: DEFAULT_SUBJECT, bodyTemplate: DEFAULT_BODY,
     profileName: "", minShortlistScore: 70, autoRejectEnabled: 1, duplicateCheckEnabled: 1,
-    applicationsOpen: 1, resumeRequired: 1, videoMode: "optional", updatedAt: new Date(),
+    applicationsOpen: 1, resumeRequired: 1, videoMode: "optional", language: "en", updatedAt: new Date(),
   };
   await db.insert(schema.emailSettings).values(fresh);
   return fresh as EmailSettingsRow;
@@ -855,6 +855,7 @@ export const Actions = {
       profileName: z.string(), minShortlistScore: z.number(),
       autoRejectEnabled: z.boolean(), duplicateCheckEnabled: z.boolean(),
       applicationsOpen: z.boolean(), resumeRequired: z.boolean(), videoMode: z.string(),
+      language: z.string(),
     }),
     async handler(ctx) {
       const s = await getSettings(ctx);
@@ -862,6 +863,7 @@ export const Actions = {
         profileName: s.profileName, minShortlistScore: s.minShortlistScore,
         autoRejectEnabled: !!s.autoRejectEnabled, duplicateCheckEnabled: !!s.duplicateCheckEnabled,
         applicationsOpen: !!s.applicationsOpen, resumeRequired: !!s.resumeRequired, videoMode: s.videoMode || "optional",
+        language: s.language || "en",
       };
     },
   }),
@@ -887,6 +889,26 @@ export const Actions = {
         applicationsOpen: args.applicationsOpen ? 1 : 0, resumeRequired: args.resumeRequired ? 1 : 0,
         videoMode: args.videoMode, updatedAt: new Date(),
       }).where(eq(schema.emailSettings.id, 1));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  // App language: saved on its own (not through saveAppSettings) so picking
+  // a language in Settings applies instantly and can never reset the other
+  // settings fields to their defaults. The client translates its own menus,
+  // buttons and headings with this code; data is never translated.
+  setLanguage: defineAction({
+    description: "Save the app language chosen in Settings (a language code such as en, hi, bn, te, mr, ta, ur, gu, kn, ml, or, pa, as). The app's menus, buttons and headings are then shown in that language.",
+    request: z.object({
+      language: z.enum(["en", "hi", "bn", "te", "mr", "ta", "ur", "gu", "kn", "ml", "or", "pa", "as"]),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await getSettings(ctx); // make sure the single row exists
+      await db.update(schema.emailSettings).set({ language: args.language, updatedAt: new Date() })
+        .where(eq(schema.emailSettings.id, 1));
       ctx.invalidateQueries();
       return { ok: true };
     },

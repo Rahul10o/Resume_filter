@@ -93,6 +93,11 @@ export const emailSettings = sqliteTable("email_settings", {
   applicationsOpen: integer("applications_open").notNull().default(1), // 0 = Apply page shows a closed message
   resumeRequired: integer("resume_required").notNull().default(1), // 1 = Apply must include a resume
   videoMode: text("video_mode").notNull().default("optional"), // "optional" | "required"
+  // App language (Settings → Language card): a language code from the
+  // client's language list — "en" (English), "hi" (Hindi), "bn" (Bengali)…
+  // It only changes the app's own menus/buttons/headings; candidate data,
+  // resumes and AI screening text are never translated.
+  language: text("language").notNull().default("en"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
