@@ -8,6 +8,9 @@
 //        templates + test email + log, 2. AI Screening rules (min score, auto-reject,
 //        duplicate check), 3. Candidate Apply rules; one Save button for the rest)
 // The ☰ menu in the TOP-LEFT corner opens a drawer to switch pages.
+// AI Chat: a floating "AI Chat" button at the bottom-RIGHT of every page
+// opens a chat panel sliding in from the right edge. It answers questions
+// from the app's own data via the askAiChat action (read-only).
 // The drawer keeps the Muse sidebar layout: flat grouped list, small
 // section labels, thin line icons (no emoji), one soft pill highlight
 // on the current page, counts as plain numbers, Settings + Log out
@@ -16,7 +19,7 @@
 // borders and dim text as every other page, in light and dark mode.
 // AI screening (server) uses ONLY Experience + Skills.
 
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
 import { PdfViewer } from "@hatch/space-sdk/pdf";
@@ -88,6 +91,7 @@ const MENU_ICONS: Record<string, ReactNode> = {
   globe: (<><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.5 2.3 3.8 5.2 3.8 8.5s-1.3 6.2-3.8 8.5c-2.5-2.3-3.8-5.2-3.8-8.5s1.3-6.2 3.8-8.5z" /></>),
   mail: (<><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="M3.8 7.2L12 13l8.2-5.8" /></>),
   ai: (<><rect x="5" y="5" width="14" height="14" rx="3" /><path d="M9 2.8V5M15 2.8V5M9 19v2.2M15 19v2.2M2.8 9H5M2.8 15H5M19 9h2.2M19 15h2.2" /><circle cx="12" cy="12" r="2.2" /></>),
+  chat: (<><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H12l-5 4.2V16H6.5A2.5 2.5 0 0 1 4 13.5v-8z" /><path d="M8 8.5h8M8 12h5" /></>),
   logout: (<><path d="M14 4h4.5A1.5 1.5 0 0 1 20 5.5v13a1.5 1.5 0 0 1-1.5 1.5H14M10 8l-4 4 4 4M6 12h11" /></>),
   close: (<><path d="M6 6l12 12M18 6L6 18" /></>),
   menu: (<><path d="M4 8.5h16M4 15.5h10" /></>),
@@ -1028,6 +1032,81 @@ const PAGE_TITLE_KEYS: Record<View, TKey> = {
   bulk: "bulkTitle", settings: "settings",
 };
 
+// ---------- AI Chat panel (slides in from the RIGHT side) ----------
+// Rahul types a question; the askAiChat server action answers from the
+// app's own data (roles, candidates, screening results, counts).
+// Read-only — the chat never changes anything; it only answers and
+// explains. The panel stays mounted while closed (returns null) so the
+// conversation is still there when Rahul reopens it.
+type ChatMsg = { role: "user" | "assistant"; text: string };
+const CHAT_SUGGESTIONS = [
+  "How many candidates are shortlisted?",
+  "Who is waiting to be screened?",
+  "Why was a candidate rejected by AI?",
+  "Summarize my hiring pipeline",
+];
+function AiChatPanel({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const [messages, setMessages] = useState<ChatMsg[]>([]);
+  const [draft, setDraft] = useState("");
+  const [err, setErr] = useState("");
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const ask = useMutation({
+    mutationFn: async (p: { question: string; history: ChatMsg[] }) => await api.askAiChat(p),
+    onSuccess: (d) => setMessages((m) => [...m, { role: "assistant", text: d.reply }]),
+    onError: (e) => setErr(e instanceof Error ? e.message : "The AI chat could not answer — try again."),
+  });
+  // Keep the newest message in view as the chat grows.
+  useEffect(() => { const el = scrollRef.current; if (el) el.scrollTop = el.scrollHeight; }, [messages, ask.isPending, open]);
+  if (!open) return null;
+  const send = (text: string) => {
+    const q = text.trim();
+    if (!q || ask.isPending) return;
+    setErr("");
+    const history = messages.slice(-12); // recent turns only, for context
+    setMessages((m) => [...m, { role: "user", text: q }]);
+    setDraft("");
+    ask.mutate({ question: q, history });
+  };
+  return (
+    <div className="fixed inset-0 z-50" role="dialog" aria-label="AI chat">
+      <button type="button" aria-label="Close AI chat" className="absolute inset-0 h-full w-full bg-[var(--navy)]/60" onClick={onClose} />
+      <aside className="absolute right-0 top-0 flex h-full w-[24rem] max-w-[92vw] flex-col rounded-l-[28px] border-l border-[var(--border)] bg-[var(--surface)] shadow-2xl">
+        <div className="flex items-center gap-3 border-b border-[var(--border)] px-5 pb-3 pt-6">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-white"><MenuIcon name="ai" size={22} /></span>
+          <div className="min-w-0 flex-1">
+            <p className="text-lg font-bold leading-tight">AI Chat</p>
+            <p className="text-xs text-[var(--dim)]">Ask about your candidates, roles and shortlist</p>
+          </div>
+          <button type="button" aria-label="Close AI chat" onClick={onClose} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[var(--dim)] hover:bg-[var(--surface2)]"><MenuIcon name="close" size={18} /></button>
+        </div>
+        <div ref={scrollRef} className="flex-1 space-y-3 overflow-y-auto px-4 py-4">
+          {messages.length === 0 && (
+            <div>
+              <p className="rounded-2xl bg-[var(--surface2)] p-3 text-sm">Hi! I can answer questions about your hiring — who is shortlisted, who is waiting to be screened, why someone was rejected, and more. Try one of these:</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {CHAT_SUGGESTIONS.map((s) => (
+                  <button key={s} type="button" className="rounded-full bg-[var(--surface2)] px-3 py-2 text-left text-sm font-medium" onClick={() => send(s)}>{s}</button>
+                ))}
+              </div>
+            </div>
+          )}
+          {messages.map((m, i) => (
+            <div key={i} className={`flex ${m.role === "user" ? "justify-end" : "justify-start"}`}>
+              <p className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-sm ${m.role === "user" ? "bg-[var(--accent)] text-white" : "bg-[var(--surface2)]"}`}>{m.text}</p>
+            </div>
+          ))}
+          {ask.isPending && <p className="text-sm text-[var(--dim)]">AI is thinking…</p>}
+        </div>
+        {err && <p className="px-4 pb-1 text-sm font-medium text-red-700">{err}</p>}
+        <form className="flex gap-2 border-t border-[var(--border)] p-3" onSubmit={(e: FormEvent) => { e.preventDefault(); send(draft); }}>
+          <input aria-label="Type your question" className={inputCls} {...FIELDS.askAiChat.question} placeholder="Ask about your hiring…" value={draft} onChange={(e) => setDraft(e.target.value)} />
+          <button type="submit" disabled={ask.isPending} className={`shrink-0 ${primaryBtn} disabled:opacity-60`}>Send</button>
+        </form>
+      </aside>
+    </div>
+  );
+}
+
 export function App() {
   const [user, setUser] = useState<string | null>(() => { try { return localStorage.getItem("isa_user"); } catch { return null; } });
   const [view, setView] = useState<View>("dashboard");
@@ -1037,6 +1116,7 @@ export function App() {
   const [selected, setSelected] = useState<number | null>(null);
   const [editingJob, setEditingJob] = useState<Job | null>(null);
   const [menuOpen, setMenuOpen] = useState(false); const [shareMsg, setShareMsg] = useState("");
+  const [chatOpen, setChatOpen] = useState(false); // AI Chat panel (right side)
   // Pre-fill for the Track page when arriving from the Apply success screen.
   const [trackSeed, setTrackSeed] = useState<{ email: string; id: number | null }>({ email: "", id: null });
   const qc = useQueryClient();
@@ -1364,6 +1444,17 @@ export function App() {
           </section>
         )}
       </main>
+
+      {/* ===== AI Chat: floating button on the RIGHT side + slide-in panel =====
+          The button sits at the bottom-right of every page; tapping it
+          opens the chat panel from the right edge (AiChatPanel above). */}
+      {!chatOpen && (
+        <button type="button" aria-label="Open AI chat" onClick={() => setChatOpen(true)}
+          className="fixed bottom-5 right-4 z-40 flex items-center gap-2 rounded-full bg-[var(--accent)] px-4 py-3 font-semibold text-white shadow-lg">
+          <MenuIcon name="chat" size={20} /> AI Chat
+        </button>
+      )}
+      <AiChatPanel open={chatOpen} onClose={() => setChatOpen(false)} />
     </div>
     </LangContext.Provider>
   );

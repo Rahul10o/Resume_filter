@@ -36,6 +36,8 @@ const cardShape = z.object({
   technical: z.number(), communication: z.number(), problemSolving: z.number(), cultureFit: z.number(),
   overall: z.number(), recommendation: z.string(), feedback: z.string(), createdAt: z.string(),
 });
+// AI Chat reply — one plain-text answer.
+const chatResponse = z.object({ reply: z.string() });
 
 type JobRow = typeof schema.jobs.$inferSelect;
 type CandRow = typeof schema.candidates.$inferSelect;
@@ -1032,6 +1034,46 @@ export const Actions = {
       await db.delete(schema.scorecards).where(eq(schema.scorecards.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  // ---------- AI Chat (right-side panel) ----------
+  // Rahul asks questions in plain words; the assistant answers from the
+  // app's own data (roles, candidates, screening results, counts) plus
+  // general hiring help. It is READ-ONLY: it never changes any data —
+  // Rahul still does every action himself on the pages.
+  askAiChat: defineAction({
+    description: "Answer a question in the AI Chat panel using the app's own hiring data (roles, candidates, AI screening results and counts). Read-only — it never changes data.",
+    request: z.object({
+      question: z.string().trim().min(1).max(1000),
+      history: z.array(z.object({ role: z.enum(["user", "assistant"]), text: z.string().max(2000) })).max(12).default([]),
+    }),
+    response: chatResponse,
+    async handler(ctx, args): Promise<z.infer<typeof chatResponse>> {
+      const db = ctx.db<typeof schema>();
+      const jobRows = await db.select().from(schema.jobs).orderBy(desc(schema.jobs.updatedAt));
+      const candRows = await db.select().from(schema.candidates).orderBy(desc(schema.candidates.updatedAt));
+      const cardRows = await db.select().from(schema.scorecards);
+      // Compact snapshot of the app's data for the model to answer from.
+      const count = (fn: (c: CandRow) => boolean) => candRows.filter(fn).length;
+      const lines: string[] = [
+        `ROLES (${jobRows.length}):`,
+        ...jobRows.map((j) => `- ${j.title} — required experience: ${j.requiredExperience || "(not set)"} — required skills: ${j.requiredSkills || "(not set)"}`),
+        "",
+        `COUNTS: total candidates ${candRows.length} · shortlisted (AI Suitable / Manual Pass) ${count((c) => c.screeningStatus === "Suitable" || c.screeningStatus === "Manual Pass")} · rejected by AI ${count((c) => c.screeningStatus === "Not Suitable")} · waiting to screen / needs review ${count((c) => c.screeningStatus === "Pending" || c.screeningStatus === "No Resume" || c.screeningStatus === "Needs Review")} · KIVed ${count((c) => c.recruiterStatus === "KIVed")} · hired ${count((c) => c.stage === "Hired")} · interview scorecards given ${cardRows.length}`,
+        "",
+        "CANDIDATES (most recently updated first):",
+        ...candRows.slice(0, 60).map((c) => `- ${c.name} — role: ${c.role || "(none)"} — stage: ${c.stage} — AI screening: ${c.screeningStatus}${c.screeningScore ? ` ${Math.round(c.screeningScore)}/100` : ""}${c.screeningReason ? ` — reason: ${c.screeningReason.slice(0, 220)}` : ""}${c.screeningMatched ? ` — skills found: ${c.screeningMatched}` : ""}${c.screeningMissing ? ` — skills missing: ${c.screeningMissing}` : ""} — candidate status: ${c.candidateStatus}${c.recruiterStatus ? ` — recruiter status: ${c.recruiterStatus}` : ""} — applied: ${c.createdAt.toISOString().slice(0, 10)}`),
+      ];
+      const transcript = args.history.map((m) => `${m.role === "user" ? "Rahul" : "Assistant"}: ${m.text}`).join("\n");
+      const reply = await ctx.inference.complete(
+        `${transcript ? `EARLIER IN THIS CHAT:\n${transcript}\n\n` : ""}APP DATA (the only source of facts about candidates, roles and counts):\n${lines.join("\n")}\n\nRAHUL'S QUESTION:\n${args.question}`,
+        {
+          system: "You are the AI assistant inside the Interview Selection App, a hiring tool. Answer Rahul's questions using ONLY the app data provided for anything about his candidates, roles, screening results or counts — never invent a candidate, score, date or number that is not in the data. If the data does not contain the answer, say so plainly and suggest where in the app he can check. You may also give general hiring advice (interview questions, how to judge experience or skills) when asked. Remember: AI screening in this app uses ONLY experience and skills — never location or education. Keep answers short, clear and in plain words. Use simple lists when naming several candidates. You cannot change any data yourself; if Rahul asks you to do something in the app, explain the steps for him to do it.",
+          schema: z.string(),
+        },
+      );
+      return { reply: reply.trim() || "I could not prepare an answer — please try asking again." };
     },
   }),
 } satisfies ActionsModule;

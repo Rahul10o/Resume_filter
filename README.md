@@ -15,6 +15,7 @@ An interview selection app for hiring. It screens resumes with AI **before** the
 - Add interview scorecards (Technical, Communication, Problem-solving, Culture fit — out of 5, with recommendation and feedback)
 - Re-screen a resume, or override an AI rejection into the shortlist
 - View uploaded PDF resumes and video responses in the candidate profile
+- Ask questions in the **AI Chat** panel (see AI Chat below)
 
 ## Pages
 
@@ -33,6 +34,12 @@ The app is split into separate pages, opened from the ☰ menu in the top-left c
 - **Bulk Upload** — pick the role once, then upload up to 20 resumes at once. Each one is screened on experience and skill only; duplicates are skipped by email (or name + phone) and listed, with a summary of Shortlisted, Rejected by AI, To Screen, and skipped duplicates.
 - **Settings** — grouped cards with one Save button: a Profile card; a Language card (see Language below); an Office Gmail card (office Gmail that sends emails to candidates, sender/company name, auto-send on or off, editable email subject and message, email log with Resend); an AI Screening card (Experience + Skill only, minimum shortlist score — 70% by default, auto-reject on/off with Needs Review when off, duplicate check on/off); and a Candidate Apply card (applications open/closed, resume required, video optional/required). When a candidate is shortlisted, one email is automatically queued/sent from the office Gmail. Settings and Log out are in the ☰ menu, with Settings directly above Log out.
 
+
+## AI Chat
+
+A purple **AI Chat** button floats at the bottom-right of every page. Tapping it slides a chat panel in from the right side, with suggestion questions, a message list, and a question box.
+
+The chat answers from the app's own real data — roles, candidates, AI screening results, and counts — and can also give general hiring advice. It is **read-only**: it never changes data, and for actions like shortlisting or rejecting it explains the steps to do it in the app. The chat panel text is in English for now.
 
 ## Language
 
