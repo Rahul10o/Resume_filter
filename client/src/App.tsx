@@ -159,7 +159,7 @@ function LoginPage({ onLogin }: { onLogin: (email: string) => void }) {
         <input id="login-pw" type="password" autoComplete="current-password" className={inputCls} value={pw} onChange={(e) => setPw(e.target.value)} placeholder="Your password" />
         {err && <p className="mt-2 text-sm font-medium text-red-700">{err}</p>}
         <button type="submit" className="mt-5 w-full rounded-full bg-[var(--accent)] py-3 font-bold text-white">Sign in →</button>
-        <p className="mt-3 text-center text-xs text-[var(--dim)]">This sign-in is remembered on this device only. Use Settings or Log out at the top of the app to lock it again.</p>
+        <p className="mt-3 text-center text-xs text-[var(--dim)]">This sign-in is remembered on this device only. Use Log out in the ☰ menu to lock it again.</p>
       </form>
     </div>
   );
@@ -1114,11 +1114,9 @@ export function App() {
             <p className="truncate text-xs text-[var(--dim)]">AI screens on Experience + Skills only</p>
           </div>
           <span className="hidden shrink-0 rounded-full bg-[var(--surface2)] px-3 py-1 text-xs font-bold sm:block">{stats.data?.total ?? 0} candidates · {stats.data?.suitable ?? 0} shortlisted</span>
-          {/* Settings + Log out, always visible at the top of the app — quiet ghost buttons, Settings first. */}
-          <button type="button" aria-label="Open settings" onClick={() => go("settings")}
-            className={`flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-semibold ${view === "settings" ? "bg-[var(--accent)] text-white" : "bg-[var(--surface2)]"}`}><MenuIcon name="settings" size={18} /> <span className="hidden sm:inline">Settings</span></button>
-          <button type="button" aria-label="Log out" onClick={logout}
-            className="flex h-10 shrink-0 items-center gap-1.5 rounded-full bg-[var(--surface2)] px-3 text-sm font-semibold text-red-800 dark:text-red-300"><MenuIcon name="logout" size={18} /> <span className="hidden sm:inline">Log out</span></button>
+          {/* Settings + Log out are NOT in the top bar (removed at Rahul's
+              request) — they live in the ☰ drawer menu, pinned at its
+              bottom, Settings directly above Log out. */}
         </div>
       </header>
 
