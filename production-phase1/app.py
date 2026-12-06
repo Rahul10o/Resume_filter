@@ -1574,7 +1574,7 @@ def page(title, body, user=None):
               "<a href='/privacy'>Privacy</a> · <a href='/terms'>Terms</a></footer>")
     return (f"<!doctype html><html><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>{esc(title)} | HireSift</title><style>{CSS}</style></head>"
+            f"<title>{esc(title if title == 'HireSift' else title + ' | HireSift')}</title><style>{CSS}</style></head>"
             f"<body>{nav}<main>{body}</main>{footer}</body></html>")
 
 
@@ -1614,8 +1614,9 @@ def pricing_cards():
 
 def landing_body():
     """Honest landing page: no fake testimonials, logos, or user counts."""
+    hero_logo = LOGO_SVG.replace('width="34" height="34"', 'width="92" height="92"')
     return f"""
-    <section class='hero'><div class='hero-logo'>" + LOGO_SVG.replace('width="34" height="34"','width="92" height="92"') + "</div><h1>HireSift</h1><p><b>Simple hiring for small Indian teams</b></p>
+    <section class='hero'><div class='hero-logo'>{hero_logo}</div><h1>HireSift</h1><p><b>Simple hiring for small Indian teams</b></p>
     <p>Screen candidates on <b>experience and skill only</b>, see the reason
     for every shortlist or rejection, and keep each company's data separate.</p>
     <p><a href='/signup'><button>Start free trial</button></a>
