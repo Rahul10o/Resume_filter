@@ -5,8 +5,9 @@ companies. The existing Muse space stays as the private prototype; this is a
 standalone codebase that can later be deployed on ordinary hosting.
 Phase 1 added company accounts and tenant isolation; Phase 2 added email,
 verification/password reset, privacy/terms, export/backup, and an admin
-dashboard; Phase 3 adds plans/trials/limits, payment-ready billing, and a
-landing/pricing page.
+dashboard; Phase 3 adds plans/trials/limits, Razorpay test-mode billing, and a
+landing/pricing page. A free PythonAnywhere WSGI version is included for
+Rahul's college project (no money, no live payments).
 
 ## Stack choice
 
@@ -109,18 +110,21 @@ are added; existing users are marked email-verified so nobody is locked out).
   paid period ends, or status is past-due/cancelled/expired, existing data
   stays viewable and exportable, but creating new users/roles/candidates
   pauses until renewal/upgrade.
-- **Payment-ready, not payment-connected** — Rahul has not chosen a provider,
-  final price, hosting, or domain yet, so no real checkout is wired up.
-  `start_checkout` uses a provider-agnostic hosted-checkout URL template
-  (`PAYMENT_CHECKOUT_URL` with `{company_id}`, `{plan}`, `{email}`); when
-  provider settings are absent it honestly says payments are not configured
-  and records no fake payment. `/webhooks/payments` verifies an
-  HMAC-SHA256 signature (`X-Payment-Signature`, secret from
-  `PAYMENT_WEBHOOK_SECRET`), applies subscription status changes
-  (active/past_due/cancelled/expired), and is idempotent by event id.
-  Billing events are logged without card details; card numbers are never
-  stored. Adapt the webhook field mapping / checkout adapter to Razorpay or
-  Stripe when one is chosen.
+- **Razorpay, test mode only** — Razorpay is the chosen provider, but this
+  college version refuses live keys (`rzp_live_...`). Checkout redirects to
+  dashboard-created Razorpay **test-mode Payment Links**
+  (`RAZORPAY_STARTER_PAYMENT_LINK_URL` /
+  `RAZORPAY_GROWTH_PAYMENT_LINK_URL`), so the app makes no outbound Razorpay
+  API call and works on PythonAnywhere free. When settings are absent it
+  honestly says Razorpay test mode is not configured and records no fake
+  payment. `/webhooks/razorpay` (also `/webhooks/payments`) verifies
+  `X-Razorpay-Signature` as HMAC-SHA256 over the exact raw body with
+  `RAZORPAY_WEBHOOK_SECRET`, deduplicates by `X-Razorpay-Event-Id`, and maps
+  subscription/payment-link events to active/past_due/cancelled/expired.
+  Company mapping is trusted only from a stored Razorpay
+  subscription/customer id, merchant-set notes (`company_id`, `plan`), or a
+  pending checkout reference stored by this app — never from a customer
+  email/name claim. Card details are never stored.
 - **Demo companies** — automated tests create two synthetic demo companies
   and verify isolation, trial/limits, and webhook changes. Locally you can
   also run `ALLOW_DEMO_SEED=1 python3 app.py demo-seed` (synthetic
@@ -129,12 +133,13 @@ are added; existing users are marked email-verified so nobody is locked out).
 
 ## What it does not include yet
 
-- A connected payment provider (Razorpay/Stripe account, KYC, live keys)
+- Live payments (Razorpay account activation/KYC and live keys are later;
+  college demo stays in Razorpay Test Mode)
 - Bulk upload, video responses, language settings, AI chat — later
 
-Do not charge paying customers yet: it still needs HTTPS hosting/domain, a
-payment provider, a legal review of privacy/terms, and email deliverability
-setup (SPF/DKIM/DMARC on your sending domain) first.
+Do not charge paying customers yet: live Razorpay needs account
+activation/KYC and fees, and selling still needs a legal review of
+privacy/terms and email deliverability setup (SPF/DKIM/DMARC) first.
 
 ## Run locally
 
@@ -159,6 +164,108 @@ DEV_EMAIL_OUTBOX=data/dev-outbox.jsonl python3 app.py
 `DEV_EMAIL_OUTBOX` writes full email copies, including auth links. It is a
 local-testing aid only — **never set it in production**.
 
+## Free PythonAnywhere deployment (college project, ₹0)
+
+PythonAnywhere free Beginner gives one web app at
+`YOUR_USERNAME.pythonanywhere.com`, 512 MiB persistent disk, and free HTTPS.
+The SQLite database therefore stays saved. Limits: no custom domain, one web
+worker, restricted outbound internet (SMTP email may stay `queued`), and you
+must click the monthly renewal button in the Web tab or the free site stops.
+
+1. Create a free **Beginner** account at PythonAnywhere yourself. Do not pay.
+2. Open a Bash console there and clone the repo:
+   `git clone https://github.com/Rahul10o/Resume_filter.git`
+   The app folder is `~/Resume_filter/production-phase1`.
+   (If GitHub is not updated yet, upload the deployment zip instead and unzip
+   it in your home folder; keep the same folder name if you can.)
+3. Go to **Web → Add a new web app → Manual configuration → Python 3**
+   (choose the newest Python 3 offered). Keep the free
+   `YOUR_USERNAME.pythonanywhere.com` domain.
+4. Open the WSGI configuration file link shown on the Web tab and replace its
+   contents with this, changing only `YOUR_USERNAME` and, later, the Razorpay
+   test values. Secrets go here on PythonAnywhere only — never in GitHub:
+
+   ```python
+   import os
+   import sys
+
+   project = "/home/YOUR_USERNAME/Resume_filter/production-phase1"
+   if project not in sys.path:
+       sys.path.insert(0, project)
+
+   os.environ["APP_ENV"] = "demo"
+   os.environ["APP_BASE_URL"] = "https://YOUR_USERNAME.pythonanywhere.com"
+   os.environ["COOKIE_SECURE"] = "1"
+   os.environ["REQUIRE_EMAIL_VERIFICATION"] = "0"
+   # DATABASE_PATH is optional; default is <project>/data/app.db (persistent).
+   # os.environ["DATABASE_PATH"] = project + "/data/app.db"
+
+   # Razorpay TEST MODE only. Leave blank until you create test links/keys.
+   os.environ["RAZORPAY_KEY_ID"] = ""          # must start with rzp_test_
+   os.environ["RAZORPAY_KEY_SECRET"] = ""      # server-side only; unused by links
+   os.environ["RAZORPAY_WEBHOOK_SECRET"] = ""  # secret you set on the webhook
+   os.environ["RAZORPAY_STARTER_PAYMENT_LINK_URL"] = ""
+   os.environ["RAZORPAY_GROWTH_PAYMENT_LINK_URL"] = ""
+   # Optional, if you create Razorpay subscription plans in Test Mode:
+   os.environ["RAZORPAY_STARTER_PLAN_ID"] = ""
+   os.environ["RAZORPAY_GROWTH_PLAN_ID"] = ""
+
+   from wsgi import application
+   ```
+
+5. Click **Reload** on the Web tab, then open
+   `https://YOUR_USERNAME.pythonanywhere.com`. Sign up a demo company and
+   check Dashboard/Billing. The database file is created automatically at
+   `production-phase1/data/app.db`.
+6. Every month, open the Web tab and click the renewal button
+   (“Run until 1 month from today” or similar) so the free site stays up.
+7. Back up before big changes: use Admin → Backup, and also download a copy
+   of `data/app.db` from the Files tab to your own device. Free disk is only
+   512 MiB, so delete old backups you no longer need.
+
+Email note: free outbound internet is restricted, so SMTP may not send.
+Leave SMTP blank for the college demo; emails will honestly show `queued`,
+and `REQUIRE_EMAIL_VERIFICATION=0` lets demo users log in without a
+verification email. Do not set `DEV_EMAIL_OUTBOX` on PythonAnywhere.
+
+## Razorpay test-mode setup (later, still ₹0)
+
+Keep Razorpay in **Test Mode** for college. Test payments use test
+cards/UPI methods and do not take real money. Live mode needs Razorpay
+account activation/KYC and transaction fees, so do not use live keys here;
+this app refuses `rzp_live_` keys.
+
+1. Create your own Razorpay account and stay in **Test Mode**. Do not share
+   keys in chat or commit them to GitHub.
+2. In Test Mode, generate API keys and copy the test Key ID
+   (`rzp_test_...`) and Key Secret into the PythonAnywhere WSGI file above.
+   The Key Secret stays server-side; dashboard Payment Links do not need it,
+   but it is kept ready for a future API integration.
+3. In Test Mode, create one Payment Link for Starter and one for Growth
+   (example amounts ₹299 and ₹999, or your chosen demo amounts). Paste each
+   link URL into `RAZORPAY_STARTER_PAYMENT_LINK_URL` /
+   `RAZORPAY_GROWTH_PAYMENT_LINK_URL` in the WSGI file.
+4. Add a webhook in Razorpay Test Mode:
+   URL `https://YOUR_USERNAME.pythonanywhere.com/webhooks/razorpay`,
+   set a webhook secret, and enable events such as `payment_link.paid`,
+   `payment.captured`, `payment.failed`, `subscription.activated`,
+   `subscription.charged`, `subscription.pending`,
+   `subscription.halted`, and `subscription.cancelled`.
+   Put the same secret in `RAZORPAY_WEBHOOK_SECRET` in the WSGI file.
+5. Reload the PythonAnywhere web app. In the app, an admin opens Billing,
+   chooses a plan, and pays on the Razorpay test link with a Razorpay test
+   method. Only the signed webhook can change the plan/status.
+6. Mapping note: a shared dashboard Payment Link does not automatically know
+   which company paid. For automatic activation, the webhook must carry a
+   trusted mapping: merchant-set notes (`company_id`, `plan`), a stored
+   Razorpay subscription/customer id, or a pending checkout reference from
+   an API-created link/subscription. If none is present, the webhook is
+   logged as `ignored` and no plan is guessed from email/name. Creating
+   per-company subscriptions/links through Razorpay's API needs outbound
+   internet access from PythonAnywhere, which free accounts restrict, so
+   verify that separately before relying on API-created subscriptions.
+
+
 ## Configure SMTP
 
 Set these environment variables (see `.env.example`); the app reads real
@@ -180,26 +287,11 @@ python3 app.py
 - After configuring, use **Settings → Send test email** and check the email
   log shows `sent`. Queued emails from before can be resent from the log.
 
-## Connect real payments later (Rahul's steps)
+## Live payments later (not for college demo)
 
-Nothing here charges money until Rahul completes these steps:
-
-1. Choose a provider (for example Razorpay for India/UPI, or Stripe) and
-   final plan prices. Create the provider account and complete KYC/business
-   verification with the provider.
-2. In the provider dashboard, create the subscription plans/products and a
-   hosted checkout/payment link flow. Adapt `start_checkout` in `app.py` to
-   that provider's server-side checkout-session API if a static link
-   template is not enough; keep secret keys in environment variables only.
-3. Set `PAYMENT_PROVIDER`, `PAYMENT_CHECKOUT_URL`, and
-   `PAYMENT_WEBHOOK_SECRET` in hosting env vars. Point the provider webhook
-   to `https://your-domain/webhooks/payments` and map its payload/signature
-   format to the normalized shape documented in `handle_payment_webhook`.
-4. Test in provider **test mode** first: checkout, webhook activation,
-   failed payment (past_due), cancellation, expiry, duplicate webhooks.
-   Only then switch to live keys.
-5. Confirm taxes/invoices/refund policy with an accountant/lawyer, and show
-   final prices on the pricing page via `PLAN_*` env vars.
+Live Razorpay is a later business step: account activation/KYC, fees,
+final prices, taxes/invoices/refunds, legal review, and a deliberate code
+change to allow live keys. Until then, keep Test Mode only.
 
 ## Backup and restore
 
@@ -221,7 +313,7 @@ cd ~/workspace/interview-selection-app/production-phase1
 python3 -m unittest discover -s tests -v
 ```
 
-26 tests, synthetic data in temporary databases, fake mailer injected (no
+30 tests, synthetic data in temporary databases, fake mailer injected (no
 real email is ever sent; webhook events are synthetic and locally signed).
 They cover Phase 1 (signup/login/logout, hashing, permissions, tenant
 isolation, screening, Apply/Track privacy), Phase 2 (shortlist email
@@ -231,7 +323,8 @@ isolation with no secrets, backup creation, admin dashboard
 counts/permissions, login rate limiting), and Phase 3 (trial creation,
 plan-limit enforcement, expired read/export policy, billing permissions,
 checkout-not-configured honesty, webhook signature/idempotency/transitions,
-landing/pricing rendering, two-demo-company isolation).
+landing/pricing rendering, two-demo-company isolation), plus WSGI/
+PythonAnywhere adapter and Razorpay test-mode link/webhook tests.
 
 ## Deployment notes (later, not done yet)
 
@@ -260,9 +353,9 @@ landing/pricing rendering, two-demo-company isolation).
 - All user input is HTML-escaped in pages; SQL uses bound parameters.
 - Email log bodies for verification/reset emails are stored redacted, so
   plain auth tokens are never in the database or logs.
-- Billing: webhook signature verification + idempotent event log; no card
-  details are stored. Checkout is an adapter template until a provider is
-  chosen and connected in test mode.
+- Billing: Razorpay test-mode Payment Links + webhook signature
+  verification + idempotent event log; no card details are stored and live
+  keys are refused in this college version.
 - Known limits: one global email = one account, SQLite write concurrency is
   limited, resume handling is pasted text only (no file upload yet), email
   sending is synchronous (no background queue/worker), and there is no

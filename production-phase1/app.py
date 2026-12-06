@@ -9,7 +9,7 @@ A small, dependency-free Python app:
 - Public Apply / Track pages scoped by company slug
 - Email sending (SMTP), verification + password-reset tokens
 - Privacy/terms pages, company export, server backup, admin dashboard
-- Plans/trials/limits, payment-ready checkout + signed webhooks, landing page
+- Plans/trials/limits, Razorpay test-mode links + signed webhooks, landing page
 
 Run:  python3 app.py
 Then open http://127.0.0.1:8000
@@ -532,9 +532,10 @@ class Service:
 
     # -- Phase 3: plans, trials, limits, payment-ready billing --------------
     # Example prices/limits are configurable by env vars (see get_plans).
-    # No real payment provider is connected yet: checkout is honest when
-    # provider settings are absent, and webhooks only change subscription
-    # state after HMAC signature verification. Card details are never stored.
+    # Razorpay is the chosen provider, test mode only for this college
+    # project. Checkout redirects to dashboard-created test Payment Links
+    # (no outbound API call, so PythonAnywhere free can use it). Webhooks
+    # only change state after HMAC verification. Card details never stored.
 
     def _company_row(self, company_id):
         with self.db() as conn:
@@ -591,7 +592,7 @@ class Service:
             "current_period_ends_at": company.get("current_period_ends_at"),
             "usage": self._usage(company["id"]),
             "payments_configured": self._payments_configured(),
-            "provider": os.environ.get("PAYMENT_PROVIDER", "").strip(),
+            "provider": "razorpay",
         }
 
     def _ensure_can_create(self, company_id, resource):
@@ -619,58 +620,77 @@ class Service:
                 "An admin can upgrade on the Billing page.")
 
     @staticmethod
-    def _payments_configured():
-        return bool(os.environ.get("PAYMENT_PROVIDER", "").strip()
-                    and os.environ.get("PAYMENT_CHECKOUT_URL", "").strip()
-                    and os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip())
+    def _razorpay_link(plan_key):
+        return os.environ.get(
+            f"RAZORPAY_{plan_key.upper()}_PAYMENT_LINK_URL", "").strip()
+
+    @classmethod
+    def _payments_configured(cls, plan_key=None):
+        """True only for Razorpay TEST mode with a link + webhook secret.
+
+        RAZORPAY_KEY_SECRET is reserved for future server-side API calls and
+        is not needed for dashboard Payment Links. Live keys are refused in
+        this college version so a demo can never take real money by mistake.
+        """
+        key_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+        secret = (os.environ.get("RAZORPAY_WEBHOOK_SECRET", "").strip()
+                  or os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip())
+        plans = [plan_key] if plan_key else list(get_plans())
+        return bool(key_id.startswith("rzp_test_") and secret
+                    and any(cls._razorpay_link(plan) for plan in plans))
 
     def start_checkout(self, actor, plan_key):
-        """Start a hosted checkout, or honestly say payments are not set up.
+        """Redirect an admin to a Razorpay test-mode Payment Link.
 
-        Provider-agnostic adapter: PAYMENT_CHECKOUT_URL is a hosted checkout
-        link template with {company_id}, {plan}, and {email} placeholders.
-        When Rahul chooses Razorpay/Stripe, replace/extend this adapter with
-        that provider's server-side checkout-session API using secret keys
-        from env vars only. No fake payment is recorded when unconfigured.
+        The link is created by Rahul in Razorpay Dashboard (Test Mode), so
+        this app makes no outbound Razorpay API call. A pending checkout
+        reference is stored server-side; a webhook can be matched to this
+        company by that reference, by merchant-set notes, or by a stored
+        Razorpay subscription/customer id. No fake payment is recorded as
+        paid when Razorpay is unconfigured.
         """
         self.require_admin(actor)
-        plans = get_plans()
-        if plan_key not in plans:
+        if plan_key not in get_plans():
             raise ValueError("Unknown plan.")
-        if not self._payments_configured():
+        key_id = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+        if key_id and not key_id.startswith("rzp_test_"):
             return {"configured": False, "checkout_url": None,
-                    "message": "Payments are not configured yet. No payment "
-                               "was taken and your plan was not changed."}
-        template = os.environ["PAYMENT_CHECKOUT_URL"]
-        checkout_url = (template.replace("{company_id}", str(actor["company_id"]))
-                        .replace("{plan}", quote(plan_key))
-                        .replace("{email}", quote(actor["email"])))
-        event_id = "checkout-" + secrets.token_hex(12)
+                    "message": "Live Razorpay keys are disabled in this "
+                               "college version. Use Test Mode only. No "
+                               "payment was taken and your plan was not changed."}
+        checkout_url = self._razorpay_link(plan_key)
+        if not self._payments_configured(plan_key) or not checkout_url:
+            return {"configured": False, "checkout_url": None,
+                    "message": "Razorpay test mode is not configured yet. "
+                               "No payment was taken and your plan was not changed."}
+        if not checkout_url.startswith("https://"):
+            raise ValueError("Razorpay Payment Link URL must start with https://")
+        reference = "co_" + secrets.token_hex(12)  # fits Razorpay reference_id
         with self.db() as conn:
             conn.execute(
                 "INSERT INTO billing_events (company_id, provider, event_id,"
                 " event_type, status, plan, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (actor["company_id"], os.environ.get("PAYMENT_PROVIDER", ""),
-                 event_id, "checkout.started", "started", plan_key, now_iso()))
+                (actor["company_id"], "razorpay", reference,
+                 "checkout.started", "started", plan_key, now_iso()))
         return {"configured": True, "checkout_url": checkout_url,
-                "message": "Redirecting to the payment provider checkout."}
+                "reference_id": reference,
+                "message": "Redirecting to Razorpay Test Mode checkout."}
 
-    def handle_payment_webhook(self, raw_body, signature):
-        """Verify and apply a generic provider webhook, idempotently.
+    def handle_payment_webhook(self, raw_body, signature, event_id_header=None):
+        """Verify and apply a Razorpay webhook, idempotently.
 
-        Expected normalized JSON (adapt provider payloads to this shape, or
-        extend the field mapping here when a provider is chosen):
-        {"id": "evt_...", "type": "subscription.activated",
-         "data": {"company_id": 1, "plan": "growth",
-                  "current_period_ends_at": "2027-01-01T00:00:00+00:00",
-                  "provider_customer_id": "...",
-                  "provider_subscription_id": "..."}}
-        Signature: hex HMAC-SHA256 of the raw body with
-        PAYMENT_WEBHOOK_SECRET, sent as X-Payment-Signature.
+        Razorpay signs the exact raw body with HMAC-SHA256 using the webhook
+        secret and sends X-Razorpay-Signature plus X-Razorpay-Event-Id.
+        Company mapping is trusted only from: a stored Razorpay
+        subscription/customer id, merchant-set notes (company_id/plan), or a
+        pending checkout reference stored by start_checkout. A shared
+        dashboard link with none of those is logged as ignored, never guessed
+        from a customer email/name.
         """
-        secret = os.environ.get("PAYMENT_WEBHOOK_SECRET", "")
+        secret = (os.environ.get("RAZORPAY_WEBHOOK_SECRET", "")
+                  or os.environ.get("PAYMENT_WEBHOOK_SECRET", ""))
         if not secret:
-            raise ValueError("Payments are not configured yet.")
+            raise ValueError("Razorpay webhook is not configured yet.")
         if isinstance(raw_body, str):
             raw_body = raw_body.encode()
         expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
@@ -681,61 +701,158 @@ class Service:
             event = json.loads(raw_body.decode())
         except (ValueError, UnicodeDecodeError):
             raise ValueError("Webhook body must be JSON.")
-        data = event.get("data") or {}
-        event_id = str(event.get("id") or event.get("event_id") or "")
-        event_type = str(event.get("type") or event.get("event") or "")
-        if not event_id or not event_type:
-            raise ValueError("Webhook needs an event id and type.")
+        event_type = str(event.get("event") or event.get("type") or "")
+        if not event_type:
+            raise ValueError("Webhook needs an event type.")
+        event_id = str(event_id_header or event.get("id")
+                       or event.get("event_id")
+                       or "rzp_" + hashlib.sha256(raw_body).hexdigest())
         with self.db() as conn:
             if conn.execute("SELECT 1 FROM billing_events WHERE event_id = ?",
                             (event_id,)).fetchone():
                 return {"duplicate": True, "event_id": event_id}
-        company_id = data.get("company_id") or event.get("company_id")
-        try:
-            company_id = int(company_id)
-        except (TypeError, ValueError):
-            raise ValueError("Webhook needs a company_id.")
-        company = self._company_row(company_id)
-        plan_key = data.get("plan") or company.get("plan") or "starter"
-        if plan_key not in get_plans():
+
+        payload = event.get("payload") or {}
+        def entity(name):
+            value = (payload.get(name) or {}).get("entity") or {}
+            return value if isinstance(value, dict) else {}
+        subscription = entity("subscription")
+        payment = entity("payment")
+        payment_link = entity("payment_link")
+        legacy = event.get("data") if isinstance(event.get("data"), dict) else {}
+
+        notes = {}
+        for source in (subscription, payment_link, payment):
+            if isinstance(source.get("notes"), dict):
+                notes.update(source["notes"])
+        if isinstance(legacy.get("notes"), dict):
+            notes.update(legacy["notes"])
+
+        subscription_id = str(subscription.get("id")
+                              or legacy.get("provider_subscription_id") or "")
+        customer_id = str(subscription.get("customer_id")
+                          or payment.get("customer_id")
+                          or legacy.get("provider_customer_id") or "")
+        reference = str(payment_link.get("reference_id")
+                        or notes.get("checkout_reference")
+                        or notes.get("reference_id") or "")
+
+        company = None
+        pending_plan = ""
+        with self.db() as conn:
+            if subscription_id:
+                row = conn.execute(
+                    "SELECT * FROM companies WHERE provider_subscription_id = ?",
+                    (subscription_id,)).fetchone()
+                company = dict(row) if row else None
+            if not company and customer_id:
+                row = conn.execute(
+                    "SELECT * FROM companies WHERE provider_customer_id = ?",
+                    (customer_id,)).fetchone()
+                company = dict(row) if row else None
+            if reference:
+                row = conn.execute(
+                    "SELECT company_id, plan FROM billing_events"
+                    " WHERE event_id = ? AND event_type = 'checkout.started'",
+                    (reference,)).fetchone()
+                if row:
+                    pending_plan = row["plan"]
+                    if company and company["id"] != row["company_id"]:
+                        raise ValueError("Webhook company mapping conflict.")
+                    if not company:
+                        company = self._company_row(row["company_id"])
+        notes_company = notes.get("company_id") or legacy.get("company_id")
+        if notes_company:
+            try:
+                notes_company_id = int(notes_company)
+            except (TypeError, ValueError):
+                raise ValueError("Invalid company_id in webhook notes.")
+            if company and company["id"] != notes_company_id:
+                raise ValueError("Webhook company mapping conflict.")
+            if not company:
+                company = self._company_row(notes_company_id)
+
+        # Plan from merchant notes, Razorpay plan_id env mapping, the pending
+        # checkout, a configured Payment Link id, or the company's plan.
+        plan_key = str(notes.get("plan") or legacy.get("plan") or "")
+        razorpay_plan_id = str(subscription.get("plan_id") or "")
+        if not plan_key and razorpay_plan_id:
+            for key in get_plans():
+                if os.environ.get(f"RAZORPAY_{key.upper()}_PLAN_ID", "").strip() \
+                        == razorpay_plan_id:
+                    plan_key = key
+                    break
+        if not plan_key:
+            plan_key = pending_plan
+        if not plan_key and payment_link.get("id"):
+            for key in get_plans():
+                if os.environ.get(
+                        f"RAZORPAY_{key.upper()}_PAYMENT_LINK_ID", "").strip() \
+                        == str(payment_link["id"]):
+                    plan_key = key
+                    break
+        if company and not plan_key:
+            plan_key = company.get("plan") or "starter"
+        if plan_key and plan_key not in get_plans():
             raise ValueError("Unknown plan in webhook.")
+
         status_by_type = {
+            "subscription.authenticated": "active",
             "subscription.activated": "active",
-            "subscription.active": "active",
+            "subscription.charged": "active",
+            "subscription.resumed": "active",
             "payment.captured": "active",
-            "payment.succeeded": "active",
-            "subscription.past_due": "past_due",
+            "payment_link.paid": "active",
+            "subscription.pending": "past_due",
+            "subscription.halted": "past_due",
             "payment.failed": "past_due",
             "subscription.cancelled": "cancelled",
             "subscription.canceled": "cancelled",
+            "subscription.completed": "expired",
             "subscription.expired": "expired",
         }
         status = status_by_type.get(event_type, "ignored")
-        period_end = (data.get("current_period_ends_at")
-                      or data.get("current_period_end")
-                      or company.get("current_period_ends_at"))
-        if status == "active" and not data.get("current_period_ends_at") \
-                and not data.get("current_period_end"):
-            period_end = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        if not company:
+            # Signed but unmapped (for example a shared dashboard link with
+            # no notes/reference): log for idempotency, change nothing.
+            with self.db() as conn:
+                conn.execute(
+                    "INSERT INTO billing_events (company_id, provider, event_id,"
+                    " event_type, status, plan, created_at)"
+                    " VALUES (NULL, 'razorpay', ?, ?, 'ignored', ?, ?)",
+                    (event_id, event_type, plan_key or "", now_iso()))
+            return {"duplicate": False, "event_id": event_id,
+                    "company_id": None, "plan": plan_key or None,
+                    "status": "ignored"}
+
+        period_end = company.get("current_period_ends_at")
+        current_end = subscription.get("current_end")
+        if isinstance(current_end, (int, float)) and current_end > 0:
+            period_end = datetime.fromtimestamp(
+                current_end, timezone.utc).isoformat()
+        elif legacy.get("current_period_ends_at"):
+            period_end = legacy["current_period_ends_at"]
+        elif status == "active":
+            period_end = (datetime.now(timezone.utc)
+                          + timedelta(days=30)).isoformat()
         with self.db() as conn:
             conn.execute(
                 "INSERT INTO billing_events (company_id, provider, event_id,"
                 " event_type, status, plan, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (company_id, os.environ.get("PAYMENT_PROVIDER", "generic"),
-                 event_id, event_type, status, plan_key, now_iso()))
+                (company["id"], "razorpay", event_id, event_type, status,
+                 plan_key, now_iso()))
             if status != "ignored":
                 conn.execute(
                     "UPDATE companies SET plan = ?, subscription_status = ?,"
                     " current_period_ends_at = ?, provider_customer_id = ?,"
                     " provider_subscription_id = ? WHERE id = ?",
                     (plan_key, status, period_end,
-                     str(data.get("provider_customer_id")
-                         or company.get("provider_customer_id") or ""),
-                     str(data.get("provider_subscription_id")
-                         or company.get("provider_subscription_id") or ""),
-                     company_id))
+                     customer_id or company.get("provider_customer_id") or "",
+                     subscription_id
+                     or company.get("provider_subscription_id") or "",
+                     company["id"]))
         return {"duplicate": False, "event_id": event_id,
-                "company_id": company_id, "plan": plan_key, "status": status}
+                "company_id": company["id"], "plan": plan_key, "status": status}
 
     def list_billing_events(self, actor):
         self.require_admin(actor)
@@ -1698,11 +1815,12 @@ class Handler(BaseHTTPRequestHandler):
                 if user:
                     billing = SERVICE.billing_status(user)  # admin only
                     usage, details = billing["usage"], billing["plan_details"]
-                    configured = ("Payments are configured with "
-                                  + esc(billing["provider"]) + "."
+                    configured = ("Razorpay Test Mode is configured. "
+                                  "Test payments do not take real money."
                                   if billing["payments_configured"] else
-                                  "Payments are not configured yet, so checkout "
-                                  "cannot take money. Your trial/plan above is real.")
+                                  "Razorpay Test Mode is not configured yet, "
+                                  "so checkout cannot take money. Your "
+                                  "trial/plan above is real.")
                     choices = ""
                     for key, plan in billing["plans"].items():
                         choices += f"""
@@ -1942,12 +2060,15 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST actions ---------------------------------------------------------
     def do_POST(self):
         path = urlparse(self.path).path
-        if path == "/webhooks/payments":
+        if path in ("/webhooks/payments", "/webhooks/razorpay"):
             length = int(self.headers.get("Content-Length", 0))
             raw = self.rfile.read(length)
             try:
                 result = SERVICE.handle_payment_webhook(
-                    raw, self.headers.get("X-Payment-Signature", ""))
+                    raw,
+                    self.headers.get("X-Razorpay-Signature", "")
+                    or self.headers.get("X-Payment-Signature", ""),
+                    self.headers.get("X-Razorpay-Event-Id", ""))
             except PermissionError as error:
                 self.send_html(page("Forbidden", f"<p class='error'>{esc(error)}</p>"),
                                status=403)

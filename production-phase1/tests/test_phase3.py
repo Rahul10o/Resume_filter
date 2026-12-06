@@ -122,8 +122,8 @@ class Phase3Test(unittest.TestCase):
                 create()
 
     def test_checkout_not_configured_is_honest(self):
-        env = {"PAYMENT_PROVIDER": "", "PAYMENT_CHECKOUT_URL": "",
-               "PAYMENT_WEBHOOK_SECRET": ""}
+        env = {"RAZORPAY_KEY_ID": "", "RAZORPAY_WEBHOOK_SECRET": "",
+               "RAZORPAY_GROWTH_PAYMENT_LINK_URL": ""}
         with mock.patch.dict(os.environ, env):
             result = self.service.start_checkout(self.admin, "growth")
         self.assertFalse(result["configured"])
@@ -133,14 +133,16 @@ class Phase3Test(unittest.TestCase):
         self.assertEqual(self.service.billing_status(self.admin)["plan"], "starter")
 
     def test_checkout_configured_template(self):
-        env = {"PAYMENT_PROVIDER": "generic",
-               "PAYMENT_CHECKOUT_URL": "https://pay.example.test/checkout"
-               "?company={company_id}&plan={plan}&email={email}",
-               "PAYMENT_WEBHOOK_SECRET": "test-webhook-secret"}
+        env = {"RAZORPAY_KEY_ID": "rzp_test_example",
+               "RAZORPAY_GROWTH_PAYMENT_LINK_URL":
+               "https://rzp.io/example-growth-test-link",
+               "RAZORPAY_WEBHOOK_SECRET": "test-webhook-secret"}
         with mock.patch.dict(os.environ, env):
             result = self.service.start_checkout(self.admin, "growth")
         self.assertTrue(result["configured"])
-        self.assertIn("plan=growth", result["checkout_url"])
+        self.assertEqual(result["checkout_url"],
+                         "https://rzp.io/example-growth-test-link")
+        self.assertTrue(result["reference_id"].startswith("co_"))
         events = self.service.list_billing_events(self.admin)
         self.assertEqual(events[0]["event_type"], "checkout.started")
 
@@ -151,8 +153,7 @@ class Phase3Test(unittest.TestCase):
                           "provider_subscription_id": "sub_test"}}
         raw, signature = signed(event)
         with mock.patch.dict(os.environ,
-                             {"PAYMENT_WEBHOOK_SECRET": "test-webhook-secret",
-                              "PAYMENT_PROVIDER": "generic"}):
+                             {"RAZORPAY_WEBHOOK_SECRET": "test-webhook-secret"}):
             with self.assertRaises(PermissionError):
                 self.service.handle_payment_webhook(raw, "wrong-signature")
             result = self.service.handle_payment_webhook(raw, signature)

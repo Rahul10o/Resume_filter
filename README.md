@@ -110,6 +110,12 @@ Phase 3 adds:
 - Honest landing and pricing pages for small Indian teams
 - Two-demo-company isolation test and explicit local demo-seed command
 
+Free college deployment adds:
+
+- PythonAnywhere free Beginner WSGI entry point (`production-phase1/wsgi.py`) with persistent SQLite data
+- Razorpay **test mode only** Payment Links and signed, idempotent webhooks; live keys are refused
+- Plain PythonAnywhere + Razorpay test-mode setup steps in `production-phase1/README.md`
+
 Run it locally:
 
 ```bash
@@ -117,4 +123,4 @@ cd production-phase1
 python3 app.py
 ```
 
-Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, plan/payment and SMTP environment variables, backup/restore, deployment checklist, and limits. It is not yet ready for paying customers: payment provider/KYC and final prices, HTTPS hosting/domain, legal/tax review, email deliverability setup, and off-server backups are still to come.
+Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, free PythonAnywhere deployment, Razorpay test-mode setup, plan/SMTP environment variables, backup/restore, and limits. It is not yet ready for paying customers: Razorpay live KYC/final prices, HTTPS hosting/domain, legal/tax review, email deliverability setup, and off-server backups are still to come.
