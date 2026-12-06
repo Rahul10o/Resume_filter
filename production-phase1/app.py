@@ -1,5 +1,5 @@
 """
-Interview Selection App - Production Phase 3
+HireSift - Production
 
 A small, dependency-free Python app:
 - Company signup/login with hashed passwords and server-side sessions
@@ -1315,7 +1315,7 @@ class Service:
         return self._queue_email(
             actor["company_id"], "test", clean_email(to_email or actor["email"]),
             f"Test email from {settings_row['company_name']}",
-            "This is a test email from your Interview Selection App settings. "
+            "This is a test email from your HireSift settings. "
             "If you received it, email sending is configured.")
 
     # -- Phase 2: verification + password reset tokens -----------------------
@@ -1541,7 +1541,7 @@ CSS = """
 body{font-family:system-ui,sans-serif;background:#f4f0ff;color:#241b3a;margin:0}
 main{max-width:860px;margin:0 auto;padding:24px 16px 48px}
 nav{background:#6d28d9;color:#fff;padding:12px 16px;display:flex;gap:16px;flex-wrap:wrap}
-nav a{color:#fff;text-decoration:none;font-weight:600}
+nav a{color:#fff;text-decoration:none;font-weight:600}.brand{display:flex;align-items:center;gap:8px;font-size:20px}.brand svg{background:#fff;border-radius:8px;padding:3px}.hero-logo{width:92px;height:92px;margin:0 auto 8px;color:#6d28d9}
 .card{background:#fff;border:1px solid #ddd0ff;border-radius:14px;padding:18px;margin:16px 0}
 label{display:block;margin:10px 0 4px;font-weight:600}
 input,select,textarea{width:100%;padding:10px;border:1px solid #c9b8f5;border-radius:8px;box-sizing:border-box}
@@ -1555,10 +1555,13 @@ table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px so
 """
 
 
+LOGO_SVG = """<svg width="34" height="34" viewBox="0 0 48 48" fill="none" aria-label="HireSift logo"><rect x="7" y="5" width="34" height="38" rx="7" stroke="#6d28d9" stroke-width="3"/><path d="M7 18h34M16 13h16l-5 7v6l-6 4v-10l-5-7z" stroke="#6d28d9" stroke-width="3" stroke-linejoin="round"/><path d="M16 34h16M16 39h11" stroke="#6d28d9" stroke-width="3" stroke-linecap="round"/></svg>"""
+
+
 def page(title, body, user=None):
-    nav = ""
+    nav = f"<nav><a class='brand' href='/'>{LOGO_SVG}HireSift</a></nav>"
     if user:
-        nav = ("<nav><a href='/dashboard'>Dashboard</a><a href='/roles'>Roles</a>"
+        nav = (f"<nav><a class='brand' href='/'>{LOGO_SVG}HireSift</a><a href='/dashboard'>Dashboard</a><a href='/roles'>Roles</a>"
                "<a href='/candidates'>Candidates</a>")
         if user["role"] == "admin":
             nav += ("<a href='/admin'>Admin</a><a href='/users'>Users</a>"
@@ -1571,7 +1574,7 @@ def page(title, body, user=None):
               "<a href='/privacy'>Privacy</a> · <a href='/terms'>Terms</a></footer>")
     return (f"<!doctype html><html><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
-            f"<title>{esc(title)}</title><style>{CSS}</style></head>"
+            f"<title>{esc(title)} | HireSift</title><style>{CSS}</style></head>"
             f"<body>{nav}<main>{body}</main>{footer}</body></html>")
 
 
@@ -1612,7 +1615,7 @@ def pricing_cards():
 def landing_body():
     """Honest landing page: no fake testimonials, logos, or user counts."""
     return f"""
-    <section class='hero'><h1>Simple hiring for small Indian teams</h1>
+    <section class='hero'><div class='hero-logo'>" + LOGO_SVG.replace('width="34" height="34"','width="92" height="92"') + "</div><h1>HireSift</h1><p><b>Simple hiring for small Indian teams</b></p>
     <p>Screen candidates on <b>experience and skill only</b>, see the reason
     for every shortlist or rejection, and keep each company's data separate.</p>
     <p><a href='/signup'><button>Start free trial</button></a>
@@ -1709,7 +1712,7 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         try:
             if path == "/":
-                self.send_html(page("Interview Selection App", landing_body(),
+                self.send_html(page("HireSift", landing_body(),
                                     self.current_user()))
             elif path == "/pricing":
                 self.send_html(page("Pricing",
@@ -2243,7 +2246,7 @@ def main():
     SERVICE = Service(db_path)
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
-    print(f"Interview Selection App Phase 3 running at http://{host}:{port}")
+    print(f"HireSift Phase 3 running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 

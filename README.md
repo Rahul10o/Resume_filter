@@ -1,4 +1,4 @@
-# Resume Filter — Interview Selection App
+# HireSift
 
 An interview selection app for hiring. It screens resumes with AI **before** they reach the recruiter, so only suitable candidates appear on the shortlist.
 
@@ -80,47 +80,3 @@ You can also share a candidate profile directly from the filtered list or the de
 ## Status
 
 The app starts empty, ready for real roles and candidates. No sample data is included.
-
-## Production version (sell to companies)
-
-The `production-phase1/` folder contains the production version for selling the app to companies, separate from the private prototype above. It uses minimal, commented Python (standard library only) with SQLite.
-
-Phase 1 includes:
-
-- Real company signup/login/logout with hashed passwords and server-side sessions
-- Separate data for each company (tenant isolation by `company_id`)
-- Admin and recruiter permissions, enforced on the server
-- Roles and candidates with screening on **experience and skill only**
-- Public Candidate Apply/Track by company slug, showing only the candidate's own status
-
-Phase 2 adds:
-
-- Email sending via SMTP environment variables, with per-company settings/templates, email log, resend, test email, and exactly one shortlist email per candidate
-- Email verification and password reset with secure expiring tokens
-- Draft privacy/terms pages, clearly marked for lawyer review before selling
-- Admin-only company export and server-side backup
-- Admin dashboard counts and login rate limiting
-- Automated tests for accounts, permissions, tenant isolation, screening, Apply/Track privacy, email, tokens, export/backup, admin dashboard, and rate limiting
-
-Phase 3 adds:
-
-- Configurable plans, trial, and usage limits (example defaults only: Starter ₹299/month, Growth ₹999/month, 14-day trial; change them before selling)
-- Admin billing page and server-side limit enforcement; expired companies can still view and export existing data
-- Payment-ready hosted-checkout adapter and signed, idempotent payment webhooks, with no card details stored
-- Honest landing and pricing pages for small Indian teams
-- Two-demo-company isolation test and explicit local demo-seed command
-
-Free college deployment adds:
-
-- PythonAnywhere free Beginner WSGI entry point (`production-phase1/wsgi.py`) with persistent SQLite data
-- Razorpay **test mode only** Payment Links and signed, idempotent webhooks; live keys are refused
-- Plain PythonAnywhere + Razorpay test-mode setup steps in `production-phase1/README.md`
-
-Run it locally:
-
-```bash
-cd production-phase1
-python3 app.py
-```
-
-Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, free PythonAnywhere deployment, Razorpay test-mode setup, plan/SMTP environment variables, backup/restore, and limits. It is not yet ready for paying customers: Razorpay live KYC/final prices, HTTPS hosting/domain, legal/tax review, email deliverability setup, and off-server backups are still to come.

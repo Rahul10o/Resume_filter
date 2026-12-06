@@ -1,4 +1,4 @@
-"""Free PythonAnywhere entry point for the Interview Selection App.
+"""Free PythonAnywhere entry point for the HireSift.
 
 PythonAnywhere imports ``application`` from its generated WSGI file. This
 small adapter reuses app.Handler, so routes are not duplicated. It makes no

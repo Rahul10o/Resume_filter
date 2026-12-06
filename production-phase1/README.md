@@ -1,6 +1,6 @@
-# Interview Selection App — Production Phase 3
+# HireSift — Production
 
-The production foundation for selling the Interview Selection App to
+The production foundation for selling the HireSift to
 companies. The existing Muse space stays as the private prototype; this is a
 standalone codebase that can later be deployed on ordinary hosting.
 Phase 1 added company accounts and tenant isolation; Phase 2 added email,
