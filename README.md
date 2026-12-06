@@ -81,9 +81,9 @@ You can also share a candidate profile directly from the filtered list or the de
 
 The app starts empty, ready for real roles and candidates. No sample data is included.
 
-## Production Phase 1 (sell to companies)
+## Production version (sell to companies)
 
-The `production-phase1/` folder contains the first production foundation for selling the app to companies, separate from the private prototype above. It uses minimal, commented Python (standard library only) with SQLite.
+The `production-phase1/` folder contains the production version for selling the app to companies, separate from the private prototype above. It uses minimal, commented Python (standard library only) with SQLite.
 
 Phase 1 includes:
 
@@ -92,7 +92,15 @@ Phase 1 includes:
 - Admin and recruiter permissions, enforced on the server
 - Roles and candidates with screening on **experience and skill only**
 - Public Candidate Apply/Track by company slug, showing only the candidate's own status
-- Automated tests for accounts, permissions, tenant isolation, screening, and Apply/Track privacy
+
+Phase 2 adds:
+
+- Email sending via SMTP environment variables, with per-company settings/templates, email log, resend, test email, and exactly one shortlist email per candidate
+- Email verification and password reset with secure expiring tokens
+- Draft privacy/terms pages, clearly marked for lawyer review before selling
+- Admin-only company export and server-side backup
+- Admin dashboard counts and login rate limiting
+- Automated tests for accounts, permissions, tenant isolation, screening, Apply/Track privacy, email, tokens, export/backup, admin dashboard, and rate limiting
 
 Run it locally:
 
@@ -101,4 +109,4 @@ cd production-phase1
 python3 app.py
 ```
 
-Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, environment variables, deployment notes, and limits. Phase 1 is not yet ready for paying customers: HTTPS hosting/domain, backups, password reset/email verification, email sending, privacy/terms, rate limiting, and payments are still to come.
+Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, SMTP/environment variables, backup/restore, deployment notes, and limits. It is not yet ready for paying customers: HTTPS hosting/domain, payments, legal review, email deliverability setup, off-server backups, and a landing page are still to come.

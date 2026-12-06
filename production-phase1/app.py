@@ -1,5 +1,5 @@
 """
-Interview Selection App - Production Phase 1
+Interview Selection App - Production Phase 2
 
 A small, dependency-free Python app:
 - Company signup/login with hashed passwords and server-side sessions
@@ -7,20 +7,30 @@ A small, dependency-free Python app:
 - Admin / recruiter permissions, enforced on the server
 - Roles, candidates, and screening on experience + skill only
 - Public Apply / Track pages scoped by company slug
+- Email sending (SMTP), verification + password-reset tokens
+- Privacy/terms pages, company export, server backup, admin dashboard
 
 Run:  python3 app.py
 Then open http://127.0.0.1:8000
+Backup:  python3 app.py backup
 """
 
+import csv
 import hashlib
 import hmac
 import html
+import io
+import json
 import os
 import re
 import secrets
+import smtplib
 import sqlite3
+import sys
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from email.message import EmailMessage
+from email.utils import formataddr
 from http import cookies
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, unquote, urlparse
@@ -138,6 +148,14 @@ def screen_candidate(required_experience, required_skills, experience, skills,
 # even if someone guesses another company's record id.
 # ---------------------------------------------------------------------------
 
+DEFAULT_EMAIL_SUBJECT = "You are shortlisted for {role_title} at {company_name}"
+DEFAULT_EMAIL_BODY = (
+    "Hi {candidate_name},\n\n"
+    "Good news: you are shortlisted for the {role_title} role at {company_name}. "
+    "Our team will contact you with the next steps.\n\n"
+    "Your Application ID is {application_id}.\n"
+)
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS companies (
     id INTEGER PRIMARY KEY,
@@ -152,6 +170,7 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'recruiter')),
+    email_verified_at TEXT,
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sessions (
@@ -163,7 +182,46 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE TABLE IF NOT EXISTS settings (
     company_id INTEGER PRIMARY KEY REFERENCES companies(id),
     min_score INTEGER NOT NULL DEFAULT 70,
-    auto_reject INTEGER NOT NULL DEFAULT 1
+    auto_reject INTEGER NOT NULL DEFAULT 1,
+    email_from_name TEXT NOT NULL DEFAULT '',
+    email_from_address TEXT NOT NULL DEFAULT '',
+    email_auto_send INTEGER NOT NULL DEFAULT 0,
+    email_subject_template TEXT NOT NULL DEFAULT '',
+    email_body_template TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS email_logs (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL REFERENCES companies(id),
+    candidate_id INTEGER REFERENCES candidates(id),
+    kind TEXT NOT NULL,
+    to_email TEXT NOT NULL,
+    from_name TEXT NOT NULL DEFAULT '',
+    from_address TEXT NOT NULL DEFAULT '',
+    subject TEXT NOT NULL,
+    body TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')),
+    error TEXT NOT NULL DEFAULT '',
+    dedupe_key TEXT UNIQUE,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    sent_at TEXT
+);
+CREATE TABLE IF NOT EXISTS auth_tokens (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER NOT NULL REFERENCES companies(id),
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    kind TEXT NOT NULL CHECK (kind IN ('verify', 'reset')),
+    token_hash TEXT NOT NULL UNIQUE,
+    expires_at TEXT NOT NULL,
+    used_at TEXT,
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS login_attempts (
+    id INTEGER PRIMARY KEY,
+    email TEXT NOT NULL,
+    ip TEXT NOT NULL DEFAULT '',
+    success INTEGER NOT NULL DEFAULT 0,
+    attempted_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS roles (
     id INTEGER PRIMARY KEY,
@@ -193,15 +251,77 @@ CREATE TABLE IF NOT EXISTS candidates (
 """
 
 
+class SmtpMailer:
+    """Send one email through SMTP settings from environment variables.
+
+    Raises RuntimeError('SMTP not configured...') when SMTP_HOST is missing,
+    so the caller can log the email as queued instead of pretending it sent.
+    Tests inject a fake mailer with the same send(message) shape.
+    """
+
+    def send(self, message):
+        host = os.environ.get("SMTP_HOST", "").strip()
+        if not host:
+            raise RuntimeError("SMTP not configured (set SMTP_HOST and related variables).")
+        if not message.get("from_address"):
+            raise RuntimeError("No from address configured for this company.")
+        port = int(os.environ.get("SMTP_PORT", "587"))
+        email = EmailMessage()
+        email["From"] = formataddr((message.get("from_name") or "", message["from_address"]))
+        email["To"] = message["to_email"]
+        email["Subject"] = message["subject"]
+        email.set_content(message["body"])
+        if os.environ.get("SMTP_USE_SSL") == "1":
+            server = smtplib.SMTP_SSL(host, port, timeout=20)
+        else:
+            server = smtplib.SMTP(host, port, timeout=20)
+        with server:
+            if os.environ.get("SMTP_USE_TLS", "1") == "1" and os.environ.get("SMTP_USE_SSL") != "1":
+                server.starttls()
+            username = os.environ.get("SMTP_USERNAME", "")
+            if username:
+                server.login(username, os.environ.get("SMTP_PASSWORD", ""))
+            server.send_message(email)
+
+
 class Service:
     """All app logic. The web layer below is only forms + pages."""
 
-    def __init__(self, db_path):
+    def __init__(self, db_path, mailer=None, base_url=None, dev_outbox=None):
         self.db_path = db_path
+        self.mailer = mailer or SmtpMailer()
+        self.base_url = (base_url or os.environ.get(
+            "APP_BASE_URL", "http://127.0.0.1:8000")).rstrip("/")
+        # Local-dev only: when set, a copy of each email (including auth
+        # links) is appended to this file so Rahul can test without SMTP.
+        self.dev_outbox = dev_outbox or os.environ.get("DEV_EMAIL_OUTBOX", "")
         if db_path != ":memory:":
             os.makedirs(os.path.dirname(os.path.abspath(db_path)), exist_ok=True)
         with self.db() as conn:
             conn.executescript(SCHEMA)
+            self._migrate(conn)
+
+    @staticmethod
+    def _migrate(conn):
+        """Add Phase 2 columns to a Phase 1 database, if needed."""
+        def columns(table):
+            return {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+
+        if "email_verified_at" not in columns("users"):
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified_at TEXT")
+            # Existing Phase 1 users are marked verified so nobody is locked out.
+            conn.execute("UPDATE users SET email_verified_at = created_at")
+        settings_columns = {
+            "email_from_name": "TEXT NOT NULL DEFAULT ''",
+            "email_from_address": "TEXT NOT NULL DEFAULT ''",
+            "email_auto_send": "INTEGER NOT NULL DEFAULT 0",
+            "email_subject_template": "TEXT NOT NULL DEFAULT ''",
+            "email_body_template": "TEXT NOT NULL DEFAULT ''",
+        }
+        existing = columns("settings")
+        for name, definition in settings_columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE settings ADD COLUMN {name} {definition}")
 
     @contextmanager
     def db(self):
@@ -240,15 +360,39 @@ class Service:
                 " VALUES (?, ?, ?, ?, 'admin', ?)",
                 (company_id, admin_name, email, password_hash, now_iso()),
             ).lastrowid
-        return self._user_by_id(user_id)
+        user = self._user_by_id(user_id)
+        self._send_auth_email(user, "verify")  # queued/logged if SMTP is not set up
+        return user
 
-    def login(self, email, password):
-        """Return (session_token, user). Only the token hash is stored."""
+    def login(self, email, password, ip=""):
+        """Return (session_token, user). Only the token hash is stored.
+
+        Rate limit: after LOGIN_MAX_ATTEMPTS failures (default 5) for the
+        same email or IP inside LOGIN_WINDOW_MINUTES (default 15), further
+        attempts are refused until the window passes.
+        Verification policy: unverified users may log in (with a banner)
+        unless REQUIRE_EMAIL_VERIFICATION=1, which production should set.
+        """
         email = clean_email(email)
+        self._check_login_rate_limit(email, ip)
         with self.db() as conn:
             row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
             if not row or not check_password(password, row["password_hash"]):
+                conn.execute(
+                    "INSERT INTO login_attempts (email, ip, success, attempted_at)"
+                    " VALUES (?, ?, 0, ?)", (email, ip or "", now_iso()))
+                conn.commit()
                 raise ValueError("Wrong email or password.")
+            if (os.environ.get("REQUIRE_EMAIL_VERIFICATION") == "1"
+                    and not row["email_verified_at"]):
+                raise ValueError(
+                    "Please verify your email first. Use the link we emailed you, "
+                    "or request a new verification email.")
+            conn.execute(
+                "INSERT INTO login_attempts (email, ip, success, attempted_at)"
+                " VALUES (?, ?, 1, ?)", (email, ip or "", now_iso()))
+            conn.execute(
+                "DELETE FROM login_attempts WHERE email = ? AND success = 0", (email,))
             token = secrets.token_urlsafe(32)
             days = int(os.environ.get("SESSION_DAYS", "7"))
             expires = (datetime.now(timezone.utc) + timedelta(days=days)).isoformat()
@@ -302,6 +446,7 @@ class Service:
     def _public_user(row, csrf_token=None):
         user = {key: row[key] for key in
                 ("id", "company_id", "name", "email", "role", "company_name", "company_slug")}
+        user["email_verified"] = bool(row["email_verified_at"])
         if csrf_token:
             user["csrf_token"] = csrf_token
         return user
@@ -323,10 +468,13 @@ class Service:
         with self.db() as conn:
             if conn.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
                 raise ValueError("An account with this email already exists.")
+            # Admin-created users are marked verified: the admin vouches for
+            # the address and hands over the temporary password directly.
             user_id = conn.execute(
-                "INSERT INTO users (company_id, name, email, password_hash, role, created_at)"
-                " VALUES (?, ?, ?, ?, ?, ?)",
-                (actor["company_id"], name, email, password_hash, role, now_iso()),
+                "INSERT INTO users (company_id, name, email, password_hash, role,"
+                " email_verified_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (actor["company_id"], name, email, password_hash, role,
+                 now_iso(), now_iso()),
             ).lastrowid
         return self._user_by_id(user_id)
 
@@ -362,17 +510,43 @@ class Service:
                 "SELECT * FROM settings WHERE company_id = ?", (actor["company_id"],)
             ).fetchone()
         return {"company_id": row["company_id"], "min_score": row["min_score"],
-                "auto_reject": bool(row["auto_reject"])}
+                "auto_reject": bool(row["auto_reject"]),
+                "email_from_name": row["email_from_name"],
+                "email_from_address": row["email_from_address"],
+                "email_auto_send": bool(row["email_auto_send"]),
+                "email_subject_template": row["email_subject_template"] or DEFAULT_EMAIL_SUBJECT,
+                "email_body_template": row["email_body_template"] or DEFAULT_EMAIL_BODY}
 
-    def update_settings(self, actor, min_score, auto_reject):
+    def update_settings(self, actor, min_score, auto_reject, email_from_name=None,
+                        email_from_address=None, email_auto_send=None,
+                        email_subject_template=None, email_body_template=None):
         self.require_admin(actor)
         min_score = int(require_number(min_score, "Minimum score"))
         if min_score > 100:
             raise ValueError("Minimum score cannot be above 100.")
+        current = self.get_settings(actor)
+        from_address = current["email_from_address"]
+        if email_from_address is not None:
+            from_address = email_from_address.strip()
+            if from_address:
+                from_address = clean_email(from_address)
         with self.db() as conn:
             conn.execute(
-                "UPDATE settings SET min_score = ?, auto_reject = ? WHERE company_id = ?",
-                (min_score, 1 if auto_reject else 0, actor["company_id"]),
+                "UPDATE settings SET min_score = ?, auto_reject = ?,"
+                " email_from_name = ?, email_from_address = ?, email_auto_send = ?,"
+                " email_subject_template = ?, email_body_template = ?"
+                " WHERE company_id = ?",
+                (min_score, 1 if auto_reject else 0,
+                 current["email_from_name"] if email_from_name is None
+                 else email_from_name.strip(),
+                 from_address,
+                 current["email_auto_send"] if email_auto_send is None
+                 else (1 if email_auto_send else 0),
+                 current["email_subject_template"] if email_subject_template is None
+                 else email_subject_template.strip(),
+                 current["email_body_template"] if email_body_template is None
+                 else email_body_template.strip(),
+                 actor["company_id"]),
             )
         return self.get_settings(actor)
 
@@ -459,6 +633,8 @@ class Service:
                  resume_text, stage, result["status"], result["score"],
                  result["reason"], application_id, now_iso()),
             ).lastrowid
+        if result["status"] == "shortlisted":
+            self._maybe_shortlist_email(company_id, candidate_id)
         return candidate_id
 
     def create_candidate(self, actor, role_id, name, email, phone,
@@ -578,6 +754,340 @@ class Service:
             result["reason"] = row["screening_reason"]
         return result
 
+    # -- Phase 2: email ------------------------------------------------------
+    # Every email is first written to email_logs, then sending is attempted.
+    # Status is honest: 'sent' only after the mailer succeeds, 'queued' when
+    # SMTP is not configured, 'failed' when SMTP errors. Auth emails
+    # (verify/reset) store a redacted body so plain tokens never sit in logs.
+
+    def _company_settings_row(self, company_id):
+        with self.db() as conn:
+            return conn.execute(
+                "SELECT s.*, c.name AS company_name FROM settings s"
+                " JOIN companies c ON c.id = s.company_id WHERE s.company_id = ?",
+                (company_id,)).fetchone()
+
+    def _from_identity(self, settings_row):
+        from_name = settings_row["email_from_name"] or settings_row["company_name"]
+        from_address = (settings_row["email_from_address"]
+                        or os.environ.get("SMTP_FROM", "")
+                        or os.environ.get("SMTP_USERNAME", ""))
+        return from_name, from_address
+
+    def _queue_email(self, company_id, kind, to_email, subject, body,
+                     candidate_id=None, dedupe_key=None, log_body=None):
+        settings_row = self._company_settings_row(company_id)
+        from_name, from_address = self._from_identity(settings_row)
+        with self.db() as conn:
+            if dedupe_key:
+                existing = conn.execute(
+                    "SELECT * FROM email_logs WHERE dedupe_key = ?",
+                    (dedupe_key,)).fetchone()
+                if existing:
+                    return dict(existing)  # already queued/sent once: no duplicate
+            log_id = conn.execute(
+                "INSERT INTO email_logs (company_id, candidate_id, kind, to_email,"
+                " from_name, from_address, subject, body, status, dedupe_key, created_at)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (company_id, candidate_id, kind, to_email, from_name, from_address,
+                 subject, body if log_body is None else log_body,
+                 dedupe_key, now_iso())).lastrowid
+        return self._attempt_send(log_id, body)
+
+    def _attempt_send(self, log_id, body=None):
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM email_logs WHERE id = ?", (log_id,)).fetchone()
+        message = {"to_email": row["to_email"], "from_name": row["from_name"],
+                   "from_address": row["from_address"], "subject": row["subject"],
+                   "body": row["body"] if body is None else body}
+        if self.dev_outbox:
+            # Explicit local-dev aid only (DEV_EMAIL_OUTBOX). Never set in production.
+            with open(self.dev_outbox, "a", encoding="utf-8") as outbox:
+                outbox.write(json.dumps(message) + "\n")
+        status, error, sent_at = "sent", "", now_iso()
+        try:
+            self.mailer.send(message)
+        except RuntimeError as exc:  # SMTP not configured: keep it queued
+            status, error, sent_at = "queued", str(exc), None
+        except Exception as exc:  # SMTP/server error: honest failure
+            status, error, sent_at = "failed", str(exc)[:300], None
+        with self.db() as conn:
+            conn.execute(
+                "UPDATE email_logs SET status = ?, error = ?, sent_at = ?,"
+                " attempts = attempts + 1 WHERE id = ?",
+                (status, error, sent_at, log_id))
+            updated = conn.execute(
+                "SELECT * FROM email_logs WHERE id = ?", (log_id,)).fetchone()
+        return dict(updated)
+
+    def _maybe_shortlist_email(self, company_id, candidate_id):
+        """Queue/send exactly one shortlist email when auto-send is on."""
+        settings_row = self._company_settings_row(company_id)
+        if not settings_row["email_auto_send"]:
+            return None
+        with self.db() as conn:
+            candidate = conn.execute(
+                "SELECT c.*, r.title AS role_title FROM candidates c"
+                " JOIN roles r ON r.id = c.role_id"
+                " WHERE c.id = ? AND c.company_id = ?",
+                (candidate_id, company_id)).fetchone()
+        if not candidate or candidate["screening_status"] != "shortlisted":
+            return None
+        values = {"candidate_name": candidate["name"],
+                  "company_name": settings_row["company_name"],
+                  "role_title": candidate["role_title"],
+                  "application_id": candidate["application_id"]}
+        subject = settings_row["email_subject_template"] or DEFAULT_EMAIL_SUBJECT
+        body = settings_row["email_body_template"] or DEFAULT_EMAIL_BODY
+        for key, value in values.items():
+            subject = subject.replace("{" + key + "}", value)
+            body = body.replace("{" + key + "}", value)
+        return self._queue_email(
+            company_id, "shortlist", candidate["email"], subject, body,
+            candidate_id=candidate_id, dedupe_key=f"shortlist:{candidate_id}")
+
+    def list_email_logs(self, actor):
+        self.require_admin(actor)
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT * FROM email_logs WHERE company_id = ? ORDER BY id DESC",
+                (actor["company_id"],)).fetchall()
+        return [dict(row) for row in rows]
+
+    def resend_email(self, actor, log_id):
+        self.require_admin(actor)
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM email_logs WHERE id = ? AND company_id = ?",
+                (log_id, actor["company_id"])).fetchone()
+        if not row:
+            raise LookupError("Email not found in your company.")
+        if row["kind"] in ("verify", "reset"):
+            raise ValueError("Use resend verification / forgot password for auth emails.")
+        if row["status"] == "sent":
+            return dict(row)  # already sent: resending would duplicate it
+        return self._attempt_send(log_id)
+
+    def send_test_email(self, actor, to_email=None):
+        self.require_admin(actor)
+        settings_row = self._company_settings_row(actor["company_id"])
+        return self._queue_email(
+            actor["company_id"], "test", clean_email(to_email or actor["email"]),
+            f"Test email from {settings_row['company_name']}",
+            "This is a test email from your Interview Selection App settings. "
+            "If you received it, email sending is configured.")
+
+    # -- Phase 2: verification + password reset tokens -----------------------
+    # Plain tokens go only in the email link. The database stores SHA-256
+    # hashes, with expiry and single-use (used_at). A new token of the same
+    # kind invalidates older unused ones for that user.
+
+    def _create_auth_token(self, user, kind, hours):
+        token = secrets.token_urlsafe(32)
+        expires = (datetime.now(timezone.utc) + timedelta(hours=hours)).isoformat()
+        with self.db() as conn:
+            conn.execute(
+                "UPDATE auth_tokens SET used_at = ? WHERE user_id = ? AND kind = ?"
+                " AND used_at IS NULL", (now_iso(), user["id"], kind))
+            conn.execute(
+                "INSERT INTO auth_tokens (company_id, user_id, kind, token_hash,"
+                " expires_at, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (user["company_id"], user["id"], kind,
+                 hashlib.sha256(token.encode()).hexdigest(), expires, now_iso()))
+        return token
+
+    def _send_auth_email(self, user, kind):
+        if kind == "verify":
+            token = self._create_auth_token(user, kind, hours=48)
+            subject = "Verify your email"
+            body = (f"Hi {user['name']},\n\nVerify your email for "
+                    f"{user['company_name']}:\n"
+                    f"{self.base_url}/verify-email?token={token}\n\n"
+                    "This link expires in 48 hours.")
+        else:
+            token = self._create_auth_token(user, kind, hours=1)
+            subject = "Reset your password"
+            body = (f"Hi {user['name']},\n\nReset your password:\n"
+                    f"{self.base_url}/reset-password?token={token}\n\n"
+                    "This link expires in 1 hour. If you did not ask for this, "
+                    "ignore this email.")
+        return self._queue_email(
+            user["company_id"], kind, user["email"], subject, body,
+            log_body="[auth link hidden]")
+
+    def _consume_auth_token(self, token, kind):
+        token_hash = hashlib.sha256((token or "").encode()).hexdigest()
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM auth_tokens WHERE token_hash = ? AND kind = ?",
+                (token_hash, kind)).fetchone()
+            if not row or row["used_at"] or row["expires_at"] <= now_iso():
+                raise ValueError("This link is invalid or has expired. Request a new one.")
+            conn.execute("UPDATE auth_tokens SET used_at = ? WHERE id = ?",
+                         (now_iso(), row["id"]))
+        return row["user_id"]
+
+    def verify_email(self, token):
+        user_id = self._consume_auth_token(token, "verify")
+        with self.db() as conn:
+            conn.execute("UPDATE users SET email_verified_at = ? WHERE id = ?",
+                         (now_iso(), user_id))
+        return self._user_by_id(user_id)
+
+    def resend_verification(self, email):
+        """Generic response: never reveals whether the email exists."""
+        try:
+            email = clean_email(email)
+        except ValueError:
+            return
+        with self.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if row and not row["email_verified_at"]:
+            self._send_auth_email(self._user_by_id(row["id"]), "verify")
+
+    def request_password_reset(self, email):
+        """Generic response: never reveals whether the email exists."""
+        try:
+            email = clean_email(email)
+        except ValueError:
+            return
+        with self.db() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if row:
+            self._send_auth_email(self._user_by_id(row["id"]), "reset")
+
+    def reset_password(self, token, new_password):
+        password_hash = hash_password(new_password)  # validate before consuming
+        user_id = self._consume_auth_token(token, "reset")
+        with self.db() as conn:
+            conn.execute("UPDATE users SET password_hash = ? WHERE id = ?",
+                         (password_hash, user_id))
+            # A reset signs the user out everywhere.
+            conn.execute("DELETE FROM sessions WHERE user_id = ?", (user_id,))
+            conn.execute(
+                "UPDATE auth_tokens SET used_at = ? WHERE user_id = ?"
+                " AND kind = 'reset' AND used_at IS NULL", (now_iso(), user_id))
+        return self._user_by_id(user_id)
+
+    def _check_login_rate_limit(self, email, ip):
+        max_attempts = int(os.environ.get("LOGIN_MAX_ATTEMPTS", "5"))
+        window = int(os.environ.get("LOGIN_WINDOW_MINUTES", "15"))
+        since = (datetime.now(timezone.utc) - timedelta(minutes=window)).isoformat()
+        with self.db() as conn:
+            failures = conn.execute(
+                "SELECT COUNT(*) FROM login_attempts WHERE success = 0"
+                " AND attempted_at > ? AND (email = ? OR (ip != '' AND ip = ?))",
+                (since, email, ip or "")).fetchone()[0]
+        if failures >= max_attempts:
+            raise ValueError(
+                "Too many failed login attempts. Please wait and try again later.")
+
+    # -- Phase 2: admin dashboard, export, backup ----------------------------
+
+    def admin_dashboard(self, actor):
+        self.require_admin(actor)
+        company_id = actor["company_id"]
+        with self.db() as conn:
+            def count(sql, params=(company_id,)):
+                return conn.execute(sql, params).fetchone()[0]
+            by_status = dict(conn.execute(
+                "SELECT screening_status, COUNT(*) FROM candidates"
+                " WHERE company_id = ? GROUP BY screening_status",
+                (company_id,)).fetchall())
+            by_stage = dict(conn.execute(
+                "SELECT stage, COUNT(*) FROM candidates WHERE company_id = ?"
+                " GROUP BY stage", (company_id,)).fetchall())
+            email_by_status = dict(conn.execute(
+                "SELECT status, COUNT(*) FROM email_logs WHERE company_id = ?"
+                " GROUP BY status", (company_id,)).fetchall())
+            recent_candidates = [dict(r) for r in conn.execute(
+                "SELECT c.name, c.email, c.screening_status, c.stage, c.created_at,"
+                " r.title AS role_title FROM candidates c"
+                " JOIN roles r ON r.id = c.role_id WHERE c.company_id = ?"
+                " ORDER BY c.id DESC LIMIT 5", (company_id,)).fetchall()]
+            recent_emails = [dict(r) for r in conn.execute(
+                "SELECT kind, to_email, subject, status, created_at FROM email_logs"
+                " WHERE company_id = ? ORDER BY id DESC LIMIT 5",
+                (company_id,)).fetchall()]
+            return {
+                "roles": count("SELECT COUNT(*) FROM roles WHERE company_id = ?"),
+                "candidates": count(
+                    "SELECT COUNT(*) FROM candidates WHERE company_id = ?"),
+                "users": count("SELECT COUNT(*) FROM users WHERE company_id = ?"),
+                "candidates_by_status": by_status,
+                "candidates_by_stage": by_stage,
+                "emails_by_status": email_by_status,
+                "recent_candidates": recent_candidates,
+                "recent_emails": recent_emails,
+            }
+
+    def export_company(self, actor):
+        """Own-company export. No password hashes, tokens, or session data."""
+        self.require_admin(actor)
+        company_id = actor["company_id"]
+        with self.db() as conn:
+            company = dict(conn.execute(
+                "SELECT id, name, slug, created_at FROM companies WHERE id = ?",
+                (company_id,)).fetchone())
+            users = [dict(r) for r in conn.execute(
+                "SELECT id, name, email, role, email_verified_at, created_at"
+                " FROM users WHERE company_id = ? ORDER BY id", (company_id,))]
+            roles = [dict(r) for r in conn.execute(
+                "SELECT * FROM roles WHERE company_id = ? ORDER BY id", (company_id,))]
+            candidates = [dict(r) for r in conn.execute(
+                "SELECT * FROM candidates WHERE company_id = ? ORDER BY id",
+                (company_id,))]
+            emails = [dict(r) for r in conn.execute(
+                "SELECT id, candidate_id, kind, to_email, subject, status, error,"
+                " attempts, created_at, sent_at FROM email_logs"
+                " WHERE company_id = ? ORDER BY id", (company_id,))]
+        return {"company": company, "settings": self.get_settings(actor),
+                "users": users, "roles": roles, "candidates": candidates,
+                "email_logs": emails, "exported_at": now_iso()}
+
+    def export_candidates_csv(self, actor):
+        self.require_admin(actor)
+        rows = self.list_candidates(actor)
+        output = io.StringIO()
+        fields = ["id", "name", "email", "phone", "role_title", "experience_years",
+                  "skills", "stage", "screening_status", "screening_score",
+                  "screening_reason", "application_id", "created_at"]
+        writer = csv.DictWriter(output, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+        return output.getvalue()
+
+    def create_backup(self, actor, backup_dir=None):
+        """Admin-triggered server-side SQLite backup.
+
+        The file stays on the server (never downloadable by a company admin,
+        because one database holds every company). Returns name/size only.
+        """
+        self.require_admin(actor)
+        backup_dir = backup_dir or os.environ.get("BACKUP_DIR", "data/backups")
+        os.makedirs(backup_dir, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        filename = f"app-backup-{stamp}.db"
+        path = os.path.join(backup_dir, filename)
+        backup_database(self.db_path, path)
+        return {"filename": filename, "size_bytes": os.path.getsize(path),
+                "created_at": now_iso()}
+
+
+def backup_database(db_path, dest_path):
+    """Copy a SQLite database safely, even while the app is running."""
+    source = sqlite3.connect(db_path)
+    try:
+        dest = sqlite3.connect(dest_path)
+        try:
+            source.backup(dest)
+        finally:
+            dest.close()
+    finally:
+        source.close()
+    return dest_path
+
 
 # ---------------------------------------------------------------------------
 # Web pages (simple server-rendered forms, purple theme)
@@ -604,14 +1114,17 @@ def page(title, body, user=None):
         nav = ("<nav><a href='/dashboard'>Dashboard</a><a href='/roles'>Roles</a>"
                "<a href='/candidates'>Candidates</a>")
         if user["role"] == "admin":
-            nav += "<a href='/users'>Users</a><a href='/settings'>Settings</a>"
+            nav += ("<a href='/admin'>Admin</a><a href='/users'>Users</a>"
+                    "<a href='/settings'>Settings</a>")
         nav += ("<form method='post' action='/logout' style='margin:0'>"
                 f"<input type='hidden' name='csrf' value='{esc(user.get('csrf_token',''))}'>"
                 "<button style='margin:0;background:#4c1d95'>Log out</button></form></nav>")
+    footer = ("<footer class='small' style='text-align:center;padding:16px'>"
+              "<a href='/privacy'>Privacy</a> · <a href='/terms'>Terms</a></footer>")
     return (f"<!doctype html><html><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
             f"<title>{esc(title)}</title><style>{CSS}</style></head>"
-            f"<body>{nav}<main>{body}</main></body></html>")
+            f"<body>{nav}<main>{body}</main>{footer}</body></html>")
 
 
 def esc(value):
@@ -655,6 +1168,15 @@ class Handler(BaseHTTPRequestHandler):
     def redirect(self, path, headers=None):
         self.send_html("", status=303, headers={"Location": path, **(headers or {})})
 
+    def send_download(self, text, filename, content_type):
+        data = text.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Disposition", f"attachment; filename={filename}")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
     def session_cookie(self, token):
         # HttpOnly: JavaScript cannot read it. SameSite=Lax: basic CSRF defence.
         # In production behind HTTPS also set COOKIE_SECURE=1 (adds Secure).
@@ -675,7 +1197,9 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- GET pages ------------------------------------------------------------
     def do_GET(self):
-        path = urlparse(self.path).path
+        parsed = urlparse(self.path)
+        path = parsed.path
+        query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         try:
             if path == "/":
                 self.redirect("/dashboard" if self.current_user() else "/login")
@@ -689,6 +1213,9 @@ class Handler(BaseHTTPRequestHandler):
                     <label>Password (8+ characters)</label>
                     <input name='password' type='password' required>
                     <button>Sign up</button></form>
+                    <p class='small'>By signing up you agree to our
+                    <a href='/terms'>Terms</a> and <a href='/privacy'>Privacy Policy</a>.
+                    We will email you a verification link.</p>
                     <p class='small'>Already have an account? <a href='/login'>Log in</a></p>
                     </div>"""))
             elif path == "/login":
@@ -698,7 +1225,59 @@ class Handler(BaseHTTPRequestHandler):
                     <label>Email</label><input name='email' type='email' required>
                     <label>Password</label><input name='password' type='password' required>
                     <button>Log in</button></form>
-                    <p class='small'>New company? <a href='/signup'>Sign up</a></p></div>"""))
+                    <p class='small'><a href='/forgot-password'>Forgot password?</a> ·
+                    <a href='/resend-verification'>Resend verification email</a></p>
+                    <p class='small'>New company? <a href='/signup'>Sign up</a> ·
+                    <a href='/privacy'>Privacy</a> · <a href='/terms'>Terms</a></p></div>"""))
+            elif path == "/privacy":
+                self.send_html(page("Privacy Policy", """
+                    <h1>Privacy Policy</h1><div class='card'>
+                    <p><b>Draft placeholder — review with a lawyer before selling.</b></p>
+                    <p>We store company account details, roles, and candidate
+                    information that companies enter or candidates submit, only to
+                    provide the hiring service. Screening uses experience and
+                    skills only. Companies can export their own data; candidate
+                    tracking shows only that candidate's own status.</p>
+                    <p>Replace this draft with your real policy: what you collect,
+                    why, how long you keep it, who you share it with (for example
+                    your email/hosting providers), and how people contact you
+                    about their data.</p></div>"""))
+            elif path == "/terms":
+                self.send_html(page("Terms", """
+                    <h1>Terms of Service</h1><div class='card'>
+                    <p><b>Draft placeholder — review with a lawyer before selling.</b></p>
+                    <p>Companies are responsible for the candidate data they add,
+                    for having permission to contact candidates, and for hiring
+                    decisions. Screening results are a helper, not a guarantee.</p>
+                    <p>Replace this draft with your real terms: pricing, refunds,
+                    acceptable use, liability, account closure, and governing law.</p>
+                    </div>"""))
+            elif path == "/forgot-password":
+                self.send_html(page("Forgot password", """
+                    <h1>Forgot password</h1><div class='card'>
+                    <form method='post' action='/forgot-password'>
+                    <label>Email</label><input name='email' type='email' required>
+                    <button>Email me a reset link</button></form></div>"""))
+            elif path == "/resend-verification":
+                self.send_html(page("Resend verification", """
+                    <h1>Resend verification email</h1><div class='card'>
+                    <form method='post' action='/resend-verification'>
+                    <label>Email</label><input name='email' type='email' required>
+                    <button>Email me a verification link</button></form></div>"""))
+            elif path == "/verify-email":
+                SERVICE.verify_email(query.get("token", ""))
+                self.send_html(page("Verified", """
+                    <h1>Email verified</h1><div class='card ok'>
+                    Thank you. You can now <a href='/login'>log in</a>.</div>"""))
+            elif path == "/reset-password":
+                token = esc(query.get("token", ""))
+                self.send_html(page("Reset password", f"""
+                    <h1>Reset password</h1><div class='card'>
+                    <form method='post' action='/reset-password'>
+                    <input type='hidden' name='token' value='{token}'>
+                    <label>New password (8+ characters)</label>
+                    <input name='password' type='password' required>
+                    <button>Set new password</button></form></div>"""))
             elif path == "/dashboard":
                 user = self.require_login()
                 if user:
@@ -706,14 +1285,58 @@ class Handler(BaseHTTPRequestHandler):
                     candidates = SERVICE.list_candidates(user)
                     shortlisted = sum(1 for c in candidates
                                       if c["screening_status"] == "shortlisted")
+                    banner = ("" if user["email_verified"] else
+                              "<p class='error'>Please verify your email. "
+                              "<a href='/resend-verification'>Resend verification email</a></p>")
                     self.send_html(page("Dashboard", f"""
-                        <h1>{esc(user['company_name'])}</h1>
+                        <h1>{esc(user['company_name'])}</h1>{banner}
                         <div class='card'><p>Roles: <b>{len(roles)}</b> ·
                         Candidates: <b>{len(candidates)}</b> ·
                         Shortlisted: <b>{shortlisted}</b></p>
                         <p class='small'>Candidate apply link:
                         /apply/{esc(user['company_slug'])} · Track link:
                         /track/{esc(user['company_slug'])}</p></div>""", user))
+            elif path == "/admin":
+                user = self.require_login()
+                if user:
+                    stats = SERVICE.admin_dashboard(user)  # admin only
+                    recent_c = "".join(
+                        f"<tr><td>{esc(c['name'])}</td><td>{esc(c['role_title'])}</td>"
+                        f"<td>{esc(c['screening_status'])}</td><td>{esc(c['stage'])}</td></tr>"
+                        for c in stats["recent_candidates"])
+                    recent_e = "".join(
+                        f"<tr><td>{esc(e['kind'])}</td><td>{esc(e['to_email'])}</td>"
+                        f"<td>{esc(e['subject'])}</td><td>{esc(e['status'])}</td></tr>"
+                        for e in stats["recent_emails"])
+                    self.send_html(page("Admin dashboard", f"""
+                        <h1>Admin dashboard</h1>
+                        <div class='card'><p>Roles: <b>{stats['roles']}</b> ·
+                        Candidates: <b>{stats['candidates']}</b> ·
+                        Users: <b>{stats['users']}</b></p>
+                        <p class='small'>Candidates by status:
+                        {esc(stats['candidates_by_status'])}<br>
+                        Candidates by stage: {esc(stats['candidates_by_stage'])}<br>
+                        Emails by status: {esc(stats['emails_by_status'])}</p>
+                        <p><a href='/users'>Users</a> · <a href='/settings'>Settings + email log</a> ·
+                        <a href='/admin/export.json'>Export JSON</a> ·
+                        <a href='/admin/export/candidates.csv'>Export candidates CSV</a></p>
+                        <form method='post' action='/admin/backup'>{csrf_field(user)}
+                        <button>Create server backup</button></form>
+                        <p class='small'>Backups stay on the server and are not downloadable.</p></div>
+                        <div class='card'><h2>Recent candidates</h2><table>{recent_c}</table></div>
+                        <div class='card'><h2>Recent emails</h2><table>{recent_e}</table></div>
+                        """, user))
+            elif path == "/admin/export.json":
+                user = self.require_login()
+                if user:
+                    data = SERVICE.export_company(user)
+                    self.send_download(json.dumps(data, indent=2),
+                                       "company-export.json", "application/json")
+            elif path == "/admin/export/candidates.csv":
+                user = self.require_login()
+                if user:
+                    self.send_download(SERVICE.export_candidates_csv(user),
+                                       "candidates.csv", "text/csv")
             elif path == "/roles":
                 user = self.require_login()
                 if user:
@@ -796,6 +1419,18 @@ class Handler(BaseHTTPRequestHandler):
                     SERVICE.require_admin(user)
                     settings = SERVICE.get_settings(user)
                     checked = "checked" if settings["auto_reject"] else ""
+                    email_checked = "checked" if settings["email_auto_send"] else ""
+                    log_rows = ""
+                    for log in SERVICE.list_email_logs(user):
+                        resend = (f"<form method='post' action='/emails/{log['id']}/resend'>"
+                                  f"{csrf_field(user)}<button>Resend</button></form>"
+                                  if log["status"] in ("queued", "failed")
+                                  and log["kind"] not in ("verify", "reset") else "")
+                        log_rows += (f"<tr><td>{esc(log['kind'])}</td>"
+                                     f"<td>{esc(log['to_email'])}</td>"
+                                     f"<td>{esc(log['subject'])}</td>"
+                                     f"<td>{esc(log['status'])}<br><span class='small'>"
+                                     f"{esc(log['error'])}</span></td><td>{resend}</td></tr>")
                     self.send_html(page("Settings", f"""
                         <h1>Company settings</h1><div class='card'>
                         <form method='post' action='/settings'>{csrf_field(user)}
@@ -805,7 +1440,29 @@ class Handler(BaseHTTPRequestHandler):
                         <label><input type='checkbox' name='auto_reject' {checked}
                                style='width:auto'> Auto-reject unsuitable candidates
                                (off = Needs Review)</label>
-                        <button>Save settings</button></form></div>""", user))
+                        <h2>Email to shortlisted candidates</h2>
+                        <label>From name</label>
+                        <input name='email_from_name' value='{esc(settings['email_from_name'])}'>
+                        <label>From address</label>
+                        <input name='email_from_address' type='email'
+                               value='{esc(settings['email_from_address'])}'>
+                        <label><input type='checkbox' name='email_auto_send' {email_checked}
+                               style='width:auto'> Auto-send email when a candidate is shortlisted</label>
+                        <label>Subject template</label>
+                        <input name='email_subject_template'
+                               value='{esc(settings['email_subject_template'])}'>
+                        <label>Message template</label>
+                        <textarea name='email_body_template' rows='6'>{esc(settings['email_body_template'])}</textarea>
+                        <p class='small'>Placeholders: {{candidate_name}}, {{company_name}},
+                        {{role_title}}, {{application_id}}</p>
+                        <button>Save settings</button></form>
+                        <form method='post' action='/settings/test-email'>{csrf_field(user)}
+                        <label>Send test email to</label>
+                        <input name='to_email' type='email' value='{esc(user['email'])}'>
+                        <button>Send test email</button></form></div>
+                        <div class='card'><h2>Email log</h2><table>
+                        <tr><th>Kind</th><th>To</th><th>Subject</th><th>Status</th><th></th></tr>
+                        {log_rows}</table></div>""", user))
             elif path.startswith("/apply/"):
                 slug = unquote(path.split("/", 2)[2])
                 company, roles = SERVICE.public_roles(slug)
@@ -852,11 +1509,35 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/signup":
                 SERVICE.create_company(form.get("company_name"), form.get("admin_name"),
                                        form.get("email"), form.get("password"))
-                token, _ = SERVICE.login(form.get("email"), form.get("password"))
-                self.redirect("/dashboard", {"Set-Cookie": self.session_cookie(token)})
+                try:
+                    token, _ = SERVICE.login(form.get("email"), form.get("password"),
+                                             ip=self.client_address[0])
+                except ValueError:
+                    self.send_html(page("Check your email", """
+                        <h1>Check your email</h1><div class='card ok'>
+                        We emailed you a verification link. Verify, then log in.</div>"""))
+                else:
+                    self.redirect("/dashboard", {"Set-Cookie": self.session_cookie(token)})
             elif path == "/login":
-                token, _ = SERVICE.login(form.get("email"), form.get("password"))
+                token, _ = SERVICE.login(form.get("email"), form.get("password"),
+                                         ip=self.client_address[0])
                 self.redirect("/dashboard", {"Set-Cookie": self.session_cookie(token)})
+            elif path == "/forgot-password":
+                SERVICE.request_password_reset(form.get("email"))
+                self.send_html(page("Forgot password", """
+                    <h1>Check your email</h1><div class='card ok'>
+                    If an account exists for that email, a reset link is on its way.</div>"""))
+            elif path == "/resend-verification":
+                SERVICE.resend_verification(form.get("email"))
+                self.send_html(page("Resend verification", """
+                    <h1>Check your email</h1><div class='card ok'>
+                    If that email needs verification, a new link is on its way.</div>"""))
+            elif path == "/reset-password":
+                SERVICE.reset_password(form.get("token"), form.get("password"))
+                self.send_html(page("Password reset", """
+                    <h1>Password updated</h1><div class='card ok'>
+                    You were signed out everywhere. <a href='/login'>Log in</a>
+                    with your new password.</div>"""))
             elif path.startswith("/apply/"):
                 slug = unquote(path.split("/", 2)[2])
                 application_id = SERVICE.apply_public(
@@ -920,9 +1601,26 @@ class Handler(BaseHTTPRequestHandler):
                     SERVICE.delete_user(user, int(path.split("/")[2]))
                     self.redirect("/users")
                 elif path == "/settings":
-                    SERVICE.update_settings(user, form.get("min_score"),
-                                            form.get("auto_reject") == "on")
+                    SERVICE.update_settings(
+                        user, form.get("min_score"), form.get("auto_reject") == "on",
+                        email_from_name=form.get("email_from_name", ""),
+                        email_from_address=form.get("email_from_address", ""),
+                        email_auto_send=form.get("email_auto_send") == "on",
+                        email_subject_template=form.get("email_subject_template", ""),
+                        email_body_template=form.get("email_body_template", ""))
                     self.redirect("/settings")
+                elif path == "/settings/test-email":
+                    SERVICE.send_test_email(user, form.get("to_email"))
+                    self.redirect("/settings")
+                elif re.fullmatch(r"/emails/\d+/resend", path):
+                    SERVICE.resend_email(user, int(path.split("/")[2]))
+                    self.redirect("/settings")
+                elif path == "/admin/backup":
+                    backup = SERVICE.create_backup(user)
+                    self.send_html(page("Backup created", f"""
+                        <h1>Backup created</h1><div class='card ok'>
+                        {esc(backup['filename'])} ({backup['size_bytes']} bytes)
+                        was saved on the server.</div>""", user))
                 else:
                     self.send_html(page("Not found", "<h1>Page not found</h1>"), status=404)
         except PermissionError as error:
@@ -937,10 +1635,19 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     global SERVICE
-    SERVICE = Service(os.environ.get("DATABASE_PATH", "data/app.db"))
+    db_path = os.environ.get("DATABASE_PATH", "data/app.db")
+    if len(sys.argv) > 1 and sys.argv[1] == "backup":
+        backup_dir = os.environ.get("BACKUP_DIR", "data/backups")
+        os.makedirs(backup_dir, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+        dest = sys.argv[2] if len(sys.argv) > 2 else os.path.join(
+            backup_dir, f"app-backup-{stamp}.db")
+        print(f"Backup written to {backup_database(db_path, dest)}")
+        return
+    SERVICE = Service(db_path)
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
-    print(f"Interview Selection App Phase 1 running at http://{host}:{port}")
+    print(f"Interview Selection App Phase 2 running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 
