@@ -1,5 +1,5 @@
 """
-Interview Selection App - Production Phase 2
+Interview Selection App - Production Phase 3
 
 A small, dependency-free Python app:
 - Company signup/login with hashed passwords and server-side sessions
@@ -9,10 +9,12 @@ A small, dependency-free Python app:
 - Public Apply / Track pages scoped by company slug
 - Email sending (SMTP), verification + password-reset tokens
 - Privacy/terms pages, company export, server backup, admin dashboard
+- Plans/trials/limits, payment-ready checkout + signed webhooks, landing page
 
 Run:  python3 app.py
 Then open http://127.0.0.1:8000
 Backup:  python3 app.py backup
+Demo:    ALLOW_DEMO_SEED=1 python3 app.py demo-seed  (local synthetic data only)
 """
 
 import csv
@@ -41,6 +43,37 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 STAGES = ["Applied", "Screening", "Phone", "Technical", "Panel", "Offer", "Hired", "Rejected"]
+
+
+def _env_int(name, default):
+    try:
+        return max(0, int(os.environ.get(name, default)))
+    except ValueError:
+        return default
+
+
+def get_plans():
+    """Example, changeable plan defaults. Rahul has not chosen final pricing.
+
+    Prices/limits come from environment variables so he can change them
+    without editing code. Amounts are monthly prices in PLAN_CURRENCY.
+    """
+    return {
+        "starter": {
+            "name": "Starter",
+            "price": _env_int("PLAN_STARTER_PRICE", 299),
+            "users": _env_int("PLAN_STARTER_USERS", 3),
+            "roles": _env_int("PLAN_STARTER_ROLES", 5),
+            "candidates_per_month": _env_int("PLAN_STARTER_CANDIDATES_PER_MONTH", 100),
+        },
+        "growth": {
+            "name": "Growth",
+            "price": _env_int("PLAN_GROWTH_PRICE", 999),
+            "users": _env_int("PLAN_GROWTH_USERS", 10),
+            "roles": _env_int("PLAN_GROWTH_ROLES", 20),
+            "candidates_per_month": _env_int("PLAN_GROWTH_CANDIDATES_PER_MONTH", 500),
+        },
+    }
 
 
 def now_iso():
@@ -161,6 +194,22 @@ CREATE TABLE IF NOT EXISTS companies (
     id INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
     slug TEXT NOT NULL UNIQUE,
+    plan TEXT NOT NULL DEFAULT 'starter',
+    subscription_status TEXT NOT NULL DEFAULT 'trialing',
+    trial_ends_at TEXT,
+    current_period_ends_at TEXT,
+    provider_customer_id TEXT NOT NULL DEFAULT '',
+    provider_subscription_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS billing_events (
+    id INTEGER PRIMARY KEY,
+    company_id INTEGER REFERENCES companies(id),
+    provider TEXT NOT NULL DEFAULT '',
+    event_id TEXT NOT NULL UNIQUE,
+    event_type TEXT NOT NULL,
+    status TEXT NOT NULL,
+    plan TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS users (
@@ -311,6 +360,26 @@ class Service:
             conn.execute("ALTER TABLE users ADD COLUMN email_verified_at TEXT")
             # Existing Phase 1 users are marked verified so nobody is locked out.
             conn.execute("UPDATE users SET email_verified_at = created_at")
+        company_columns = {
+            "plan": "TEXT NOT NULL DEFAULT 'starter'",
+            "subscription_status": "TEXT NOT NULL DEFAULT 'trialing'",
+            "trial_ends_at": "TEXT",
+            "current_period_ends_at": "TEXT",
+            "provider_customer_id": "TEXT NOT NULL DEFAULT ''",
+            "provider_subscription_id": "TEXT NOT NULL DEFAULT ''",
+        }
+        existing_company = columns("companies")
+        for name, definition in company_columns.items():
+            if name not in existing_company:
+                conn.execute(f"ALTER TABLE companies ADD COLUMN {name} {definition}")
+        # Existing companies get a fresh trial window at migration time so
+        # upgrading to Phase 3 does not suddenly lock anyone out.
+        trial_end = (datetime.now(timezone.utc) + timedelta(
+            days=_env_int("PLAN_TRIAL_DAYS", 14))).isoformat()
+        conn.execute(
+            "UPDATE companies SET trial_ends_at = COALESCE(trial_ends_at, ?),"
+            " current_period_ends_at = COALESCE(current_period_ends_at, ?)",
+            (trial_end, trial_end))
         settings_columns = {
             "email_from_name": "TEXT NOT NULL DEFAULT ''",
             "email_from_address": "TEXT NOT NULL DEFAULT ''",
@@ -350,9 +419,13 @@ class Service:
             while conn.execute("SELECT 1 FROM companies WHERE slug = ?", (slug,)).fetchone():
                 slug = f"{base}-{number}"
                 number += 1
+            trial_end = (datetime.now(timezone.utc) + timedelta(
+                days=_env_int("PLAN_TRIAL_DAYS", 14))).isoformat()
             company_id = conn.execute(
-                "INSERT INTO companies (name, slug, created_at) VALUES (?, ?, ?)",
-                (company_name, slug, now_iso()),
+                "INSERT INTO companies (name, slug, plan, subscription_status,"
+                " trial_ends_at, current_period_ends_at, created_at)"
+                " VALUES (?, ?, 'starter', 'trialing', ?, ?, ?)",
+                (company_name, slug, trial_end, trial_end, now_iso()),
             ).lastrowid
             conn.execute("INSERT INTO settings (company_id) VALUES (?)", (company_id,))
             user_id = conn.execute(
@@ -456,10 +529,258 @@ class Service:
         if actor["role"] != "admin":
             raise PermissionError("Only an admin can do this.")
 
+
+    # -- Phase 3: plans, trials, limits, payment-ready billing --------------
+    # Example prices/limits are configurable by env vars (see get_plans).
+    # No real payment provider is connected yet: checkout is honest when
+    # provider settings are absent, and webhooks only change subscription
+    # state after HMAC signature verification. Card details are never stored.
+
+    def _company_row(self, company_id):
+        with self.db() as conn:
+            row = conn.execute(
+                "SELECT * FROM companies WHERE id = ?", (company_id,)).fetchone()
+        if not row:
+            raise LookupError("Company not found.")
+        return dict(row)
+
+    @staticmethod
+    def _effective_status(company):
+        """Stored status, with trial/paid period expiry applied."""
+        status = company.get("subscription_status") or "trialing"
+        now = now_iso()
+        if status == "trialing" and company.get("trial_ends_at") \
+                and company["trial_ends_at"] <= now:
+            return "expired"
+        if status == "active" and company.get("current_period_ends_at") \
+                and company["current_period_ends_at"] <= now:
+            return "expired"
+        return status
+
+    def _usage(self, company_id):
+        month_start = datetime.now(timezone.utc).replace(
+            day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+        with self.db() as conn:
+            return {
+                "users": conn.execute(
+                    "SELECT COUNT(*) FROM users WHERE company_id = ?",
+                    (company_id,)).fetchone()[0],
+                "roles": conn.execute(
+                    "SELECT COUNT(*) FROM roles WHERE company_id = ?",
+                    (company_id,)).fetchone()[0],
+                "candidates_per_month": conn.execute(
+                    "SELECT COUNT(*) FROM candidates WHERE company_id = ?"
+                    " AND created_at >= ?", (company_id, month_start)).fetchone()[0],
+            }
+
+    def billing_status(self, actor):
+        """Admin-only plan/status/usage view for the actor's own company."""
+        self.require_admin(actor)
+        company = self._company_row(actor["company_id"])
+        plans = get_plans()
+        plan_key = company.get("plan") if company.get("plan") in plans else "starter"
+        return {
+            "company_id": company["id"],
+            "plan": plan_key,
+            "plan_details": plans[plan_key],
+            "plans": plans,
+            "currency": os.environ.get("PLAN_CURRENCY", "INR"),
+            "status": self._effective_status(company),
+            "stored_status": company.get("subscription_status"),
+            "trial_ends_at": company.get("trial_ends_at"),
+            "current_period_ends_at": company.get("current_period_ends_at"),
+            "usage": self._usage(company["id"]),
+            "payments_configured": self._payments_configured(),
+            "provider": os.environ.get("PAYMENT_PROVIDER", "").strip(),
+        }
+
+    def _ensure_can_create(self, company_id, resource):
+        """Block new records when expired/cancelled/past-due or over limit.
+
+        Viewing and export stay allowed, so a company never loses access to
+        its existing data just because a trial or payment period ended.
+        """
+        company = self._company_row(company_id)
+        status = self._effective_status(company)
+        if status not in ("trialing", "active"):
+            raise ValueError(
+                f"Your subscription is {status}. Existing data can still be "
+                "viewed and exported, but new records are paused until an "
+                "admin renews or upgrades the plan on the Billing page.")
+        plans = get_plans()
+        plan = plans.get(company.get("plan"), plans["starter"])
+        usage = self._usage(company_id)
+        labels = {"users": "users", "roles": "roles",
+                  "candidates_per_month": "candidates this month"}
+        if usage[resource] >= plan[resource]:
+            raise ValueError(
+                f"Plan limit reached: {usage[resource]}/{plan[resource]} "
+                f"{labels[resource]} on the {plan['name']} plan. "
+                "An admin can upgrade on the Billing page.")
+
+    @staticmethod
+    def _payments_configured():
+        return bool(os.environ.get("PAYMENT_PROVIDER", "").strip()
+                    and os.environ.get("PAYMENT_CHECKOUT_URL", "").strip()
+                    and os.environ.get("PAYMENT_WEBHOOK_SECRET", "").strip())
+
+    def start_checkout(self, actor, plan_key):
+        """Start a hosted checkout, or honestly say payments are not set up.
+
+        Provider-agnostic adapter: PAYMENT_CHECKOUT_URL is a hosted checkout
+        link template with {company_id}, {plan}, and {email} placeholders.
+        When Rahul chooses Razorpay/Stripe, replace/extend this adapter with
+        that provider's server-side checkout-session API using secret keys
+        from env vars only. No fake payment is recorded when unconfigured.
+        """
+        self.require_admin(actor)
+        plans = get_plans()
+        if plan_key not in plans:
+            raise ValueError("Unknown plan.")
+        if not self._payments_configured():
+            return {"configured": False, "checkout_url": None,
+                    "message": "Payments are not configured yet. No payment "
+                               "was taken and your plan was not changed."}
+        template = os.environ["PAYMENT_CHECKOUT_URL"]
+        checkout_url = (template.replace("{company_id}", str(actor["company_id"]))
+                        .replace("{plan}", quote(plan_key))
+                        .replace("{email}", quote(actor["email"])))
+        event_id = "checkout-" + secrets.token_hex(12)
+        with self.db() as conn:
+            conn.execute(
+                "INSERT INTO billing_events (company_id, provider, event_id,"
+                " event_type, status, plan, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (actor["company_id"], os.environ.get("PAYMENT_PROVIDER", ""),
+                 event_id, "checkout.started", "started", plan_key, now_iso()))
+        return {"configured": True, "checkout_url": checkout_url,
+                "message": "Redirecting to the payment provider checkout."}
+
+    def handle_payment_webhook(self, raw_body, signature):
+        """Verify and apply a generic provider webhook, idempotently.
+
+        Expected normalized JSON (adapt provider payloads to this shape, or
+        extend the field mapping here when a provider is chosen):
+        {"id": "evt_...", "type": "subscription.activated",
+         "data": {"company_id": 1, "plan": "growth",
+                  "current_period_ends_at": "2027-01-01T00:00:00+00:00",
+                  "provider_customer_id": "...",
+                  "provider_subscription_id": "..."}}
+        Signature: hex HMAC-SHA256 of the raw body with
+        PAYMENT_WEBHOOK_SECRET, sent as X-Payment-Signature.
+        """
+        secret = os.environ.get("PAYMENT_WEBHOOK_SECRET", "")
+        if not secret:
+            raise ValueError("Payments are not configured yet.")
+        if isinstance(raw_body, str):
+            raw_body = raw_body.encode()
+        expected = hmac.new(secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        provided = (signature or "").strip().removeprefix("sha256=")
+        if not hmac.compare_digest(expected, provided):
+            raise PermissionError("Invalid webhook signature.")
+        try:
+            event = json.loads(raw_body.decode())
+        except (ValueError, UnicodeDecodeError):
+            raise ValueError("Webhook body must be JSON.")
+        data = event.get("data") or {}
+        event_id = str(event.get("id") or event.get("event_id") or "")
+        event_type = str(event.get("type") or event.get("event") or "")
+        if not event_id or not event_type:
+            raise ValueError("Webhook needs an event id and type.")
+        with self.db() as conn:
+            if conn.execute("SELECT 1 FROM billing_events WHERE event_id = ?",
+                            (event_id,)).fetchone():
+                return {"duplicate": True, "event_id": event_id}
+        company_id = data.get("company_id") or event.get("company_id")
+        try:
+            company_id = int(company_id)
+        except (TypeError, ValueError):
+            raise ValueError("Webhook needs a company_id.")
+        company = self._company_row(company_id)
+        plan_key = data.get("plan") or company.get("plan") or "starter"
+        if plan_key not in get_plans():
+            raise ValueError("Unknown plan in webhook.")
+        status_by_type = {
+            "subscription.activated": "active",
+            "subscription.active": "active",
+            "payment.captured": "active",
+            "payment.succeeded": "active",
+            "subscription.past_due": "past_due",
+            "payment.failed": "past_due",
+            "subscription.cancelled": "cancelled",
+            "subscription.canceled": "cancelled",
+            "subscription.expired": "expired",
+        }
+        status = status_by_type.get(event_type, "ignored")
+        period_end = (data.get("current_period_ends_at")
+                      or data.get("current_period_end")
+                      or company.get("current_period_ends_at"))
+        if status == "active" and not data.get("current_period_ends_at") \
+                and not data.get("current_period_end"):
+            period_end = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
+        with self.db() as conn:
+            conn.execute(
+                "INSERT INTO billing_events (company_id, provider, event_id,"
+                " event_type, status, plan, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (company_id, os.environ.get("PAYMENT_PROVIDER", "generic"),
+                 event_id, event_type, status, plan_key, now_iso()))
+            if status != "ignored":
+                conn.execute(
+                    "UPDATE companies SET plan = ?, subscription_status = ?,"
+                    " current_period_ends_at = ?, provider_customer_id = ?,"
+                    " provider_subscription_id = ? WHERE id = ?",
+                    (plan_key, status, period_end,
+                     str(data.get("provider_customer_id")
+                         or company.get("provider_customer_id") or ""),
+                     str(data.get("provider_subscription_id")
+                         or company.get("provider_subscription_id") or ""),
+                     company_id))
+        return {"duplicate": False, "event_id": event_id,
+                "company_id": company_id, "plan": plan_key, "status": status}
+
+    def list_billing_events(self, actor):
+        self.require_admin(actor)
+        with self.db() as conn:
+            rows = conn.execute(
+                "SELECT id, provider, event_id, event_type, status, plan, created_at"
+                " FROM billing_events WHERE company_id = ? ORDER BY id DESC",
+                (actor["company_id"],)).fetchall()
+        return [dict(row) for row in rows]
+
+    def seed_demo_companies(self):
+        """Create two synthetic demo companies. Local testing only.
+
+        Refuses in production (APP_ENV=production) and requires the explicit
+        ALLOW_DEMO_SEED=1 flag, so demo accounts cannot appear by accident.
+        Safe to run twice: existing demo companies are reused.
+        """
+        if os.environ.get("APP_ENV") == "production":
+            raise ValueError("Demo seed is disabled in production.")
+        if os.environ.get("ALLOW_DEMO_SEED") != "1":
+            raise ValueError("Set ALLOW_DEMO_SEED=1 to create synthetic demo data.")
+        demos = []
+        for name, email in (("Demo Alpha Hiring", "admin@demo-alpha.test"),
+                            ("Demo Beta Hiring", "admin@demo-beta.test")):
+            with self.db() as conn:
+                row = conn.execute(
+                    "SELECT id FROM users WHERE email = ?", (email,)).fetchone()
+            if row:
+                admin = self._user_by_id(row["id"])
+            else:
+                admin = self.create_company(name, "Demo Admin", email,
+                                            "demo-password-1")
+                role = self.create_role(admin, "Developer", 2, "Python, SQL")
+                self.create_candidate(admin, role["id"], "Demo Candidate",
+                                      f"candidate@{admin['company_slug']}.test",
+                                      "", 3, "Python, SQL")
+            demos.append({"company": admin["company_name"],
+                          "slug": admin["company_slug"], "admin_email": email})
+        return demos
+
     # -- user management (admin only, own company only) ---------------------
 
     def create_user(self, actor, name, email, password, role):
         self.require_admin(actor)
+        self._ensure_can_create(actor["company_id"], "users")
         name = require_text(name, "Name")
         email = clean_email(email)
         if role not in ("admin", "recruiter"):
@@ -553,6 +874,7 @@ class Service:
     # -- roles (recruiters can manage; only admins can delete) --------------
 
     def create_role(self, actor, title, required_experience, required_skills):
+        self._ensure_can_create(actor["company_id"], "roles")
         title = require_text(title, "Role title")
         required_experience = require_number(required_experience, "Required experience")
         with self.db() as conn:
@@ -609,6 +931,7 @@ class Service:
 
     def _insert_candidate(self, company_id, role, name, email, phone,
                           experience, skills, resume_text):
+        self._ensure_can_create(company_id, "candidates_per_month")
         settings_row = None
         with self.db() as conn:
             settings_row = conn.execute(
@@ -1011,6 +1334,7 @@ class Service:
                 " WHERE company_id = ? ORDER BY id DESC LIMIT 5",
                 (company_id,)).fetchall()]
             return {
+                "billing": self.billing_status(actor),
                 "roles": count("SELECT COUNT(*) FROM roles WHERE company_id = ?"),
                 "candidates": count(
                     "SELECT COUNT(*) FROM candidates WHERE company_id = ?"),
@@ -1042,7 +1366,10 @@ class Service:
                 "SELECT id, candidate_id, kind, to_email, subject, status, error,"
                 " attempts, created_at, sent_at FROM email_logs"
                 " WHERE company_id = ? ORDER BY id", (company_id,))]
-        return {"company": company, "settings": self.get_settings(actor),
+        billing = self.billing_status(actor)
+        billing.pop("plans", None)
+        return {"company": company, "billing": billing,
+                "settings": self.get_settings(actor),
                 "users": users, "roles": roles, "candidates": candidates,
                 "email_logs": emails, "exported_at": now_iso()}
 
@@ -1105,6 +1432,9 @@ button{background:#6d28d9;color:#fff;border:0;border-radius:8px;padding:10px 18p
 table{width:100%;border-collapse:collapse}td,th{padding:8px;border-bottom:1px solid #eee6ff;text-align:left}
 .error{background:#ffe4e6;padding:12px;border-radius:8px}.ok{background:#dcfce7;padding:12px;border-radius:8px}
 .small{color:#6b5b95;font-size:14px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.hero{text-align:center;padding:36px 12px}.price{font-size:32px;font-weight:800;color:#6d28d9}
+@media(max-width:640px){main{padding:16px 12px 40px}nav{gap:10px}}
 """
 
 
@@ -1115,11 +1445,12 @@ def page(title, body, user=None):
                "<a href='/candidates'>Candidates</a>")
         if user["role"] == "admin":
             nav += ("<a href='/admin'>Admin</a><a href='/users'>Users</a>"
-                    "<a href='/settings'>Settings</a>")
+                    "<a href='/settings'>Settings</a><a href='/billing'>Billing</a>")
         nav += ("<form method='post' action='/logout' style='margin:0'>"
                 f"<input type='hidden' name='csrf' value='{esc(user.get('csrf_token',''))}'>"
                 "<button style='margin:0;background:#4c1d95'>Log out</button></form></nav>")
     footer = ("<footer class='small' style='text-align:center;padding:16px'>"
+              "<a href='/'>Home</a> · <a href='/pricing'>Pricing</a> · "
               "<a href='/privacy'>Privacy</a> · <a href='/terms'>Terms</a></footer>")
     return (f"<!doctype html><html><head><meta charset='utf-8'>"
             f"<meta name='viewport' content='width=device-width,initial-scale=1'>"
@@ -1134,6 +1465,65 @@ def esc(value):
 def csrf_field(user):
     return f"<input type='hidden' name='csrf' value='{esc(user.get('csrf_token',''))}'>"
 
+
+
+def format_price(amount):
+    currency = os.environ.get("PLAN_CURRENCY", "INR")
+    symbol = "₹" if currency == "INR" else currency + " "
+    return f"{symbol}{amount:,}"
+
+
+def pricing_cards():
+    """Pricing from configurable example plan defaults (changeable by env)."""
+    cards = ""
+    for key, plan in get_plans().items():
+        cards += f"""
+        <div class='card'><h3>{esc(plan['name'])}</h3>
+        <p class='price'>{esc(format_price(plan['price']))}<span class='small'>/month</span></p>
+        <ul><li>{plan['users']} users</li><li>{plan['roles']} roles</li>
+        <li>{plan['candidates_per_month']} candidates per month</li>
+        <li>Experience + skill screening with reasons</li>
+        <li>Candidate Apply / Track pages</li></ul>
+        <p><a href='/signup'>Start free trial</a></p></div>"""
+    trial_days = _env_int("PLAN_TRIAL_DAYS", 14)
+    return (f"<div class='grid'>{cards}</div>"
+            f"<p class='small'>Example prices shown — final pricing is set by "
+            f"the owner. Every company starts with a {trial_days}-day trial. "
+            "No card details are stored by this app.</p>")
+
+
+def landing_body():
+    """Honest landing page: no fake testimonials, logos, or user counts."""
+    return f"""
+    <section class='hero'><h1>Simple hiring for small Indian teams</h1>
+    <p>Screen candidates on <b>experience and skill only</b>, see the reason
+    for every shortlist or rejection, and keep each company's data separate.</p>
+    <p><a href='/signup'><button>Start free trial</button></a>
+    <a href='/login'><button>Log in</button></a></p></section>
+    <div class='grid'>
+      <div class='card'><h2>Clear screening</h2><p>Set required experience
+      and skills for a role. Matching candidates are shortlisted; others show
+      exactly what was missing. Location and education are not used.</p></div>
+      <div class='card'><h2>Separate company data</h2><p>Every company has
+      its own account, users, roles, candidates, and settings. Admins and
+      recruiters have different permissions.</p></div>
+      <div class='card'><h2>Apply and track</h2><p>Candidates apply through
+      your company link and track only their own status with email +
+      Application ID.</p></div>
+      <div class='card'><h2>Email updates</h2><p>Optionally email shortlisted
+      candidates automatically, with templates, a log, and resend.</p></div>
+    </div>
+    <h2>Pricing</h2>{pricing_cards()}
+    <div class='card'><h2>Questions</h2>
+    <p><b>Who is this for?</b> Small teams that want a simple hiring pipeline
+    without a large, complex system.</p>
+    <p><b>How does screening decide?</b> Experience and required skills only,
+    with a written reason. Your team still makes the hiring decision.</p>
+    <p><b>What happens when a trial ends?</b> You can still view and export
+    your data; creating new records pauses until you renew or upgrade.</p>
+    <p><b>Where are the legal pages?</b> <a href='/privacy'>Privacy</a> and
+    <a href='/terms'>Terms</a>.</p></div>
+    """
 
 SERVICE = None  # created in main(), so importing this file has no side effects
 
@@ -1202,7 +1592,12 @@ class Handler(BaseHTTPRequestHandler):
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
         try:
             if path == "/":
-                self.redirect("/dashboard" if self.current_user() else "/login")
+                self.send_html(page("Interview Selection App", landing_body(),
+                                    self.current_user()))
+            elif path == "/pricing":
+                self.send_html(page("Pricing",
+                                    "<h1>Pricing</h1>" + pricing_cards(),
+                                    self.current_user()))
             elif path == "/signup":
                 self.send_html(page("Sign up", """
                     <h1>Create your company account</h1><div class='card'>
@@ -1293,9 +1688,52 @@ class Handler(BaseHTTPRequestHandler):
                         <div class='card'><p>Roles: <b>{len(roles)}</b> ·
                         Candidates: <b>{len(candidates)}</b> ·
                         Shortlisted: <b>{shortlisted}</b></p>
+                        <p class='small'>Plan: {esc(SERVICE.billing_status(user)['plan_details']['name']) if user['role'] == 'admin' else 'managed by your admin'}
+                        {('· Status: ' + esc(SERVICE.billing_status(user)['status']) + " · <a href='/billing'>Billing</a>") if user['role'] == 'admin' else ''}</p>
                         <p class='small'>Candidate apply link:
                         /apply/{esc(user['company_slug'])} · Track link:
                         /track/{esc(user['company_slug'])}</p></div>""", user))
+            elif path == "/billing":
+                user = self.require_login()
+                if user:
+                    billing = SERVICE.billing_status(user)  # admin only
+                    usage, details = billing["usage"], billing["plan_details"]
+                    configured = ("Payments are configured with "
+                                  + esc(billing["provider"]) + "."
+                                  if billing["payments_configured"] else
+                                  "Payments are not configured yet, so checkout "
+                                  "cannot take money. Your trial/plan above is real.")
+                    choices = ""
+                    for key, plan in billing["plans"].items():
+                        choices += f"""
+                        <div class='card'><h3>{esc(plan['name'])}</h3>
+                        <p class='price'>{esc(format_price(plan['price']))}
+                        <span class='small'>/month (example price)</span></p>
+                        <p class='small'>{plan['users']} users · {plan['roles']} roles ·
+                        {plan['candidates_per_month']} candidates/month</p>
+                        <form method='post' action='/billing/checkout'>{csrf_field(user)}
+                        <input type='hidden' name='plan' value='{esc(key)}'>
+                        <button>Choose {esc(plan['name'])}</button></form></div>"""
+                    events = "".join(
+                        f"<tr><td>{esc(e['event_type'])}</td><td>{esc(e['status'])}</td>"
+                        f"<td>{esc(e['plan'])}</td><td>{esc(e['created_at'])}</td></tr>"
+                        for e in SERVICE.list_billing_events(user))
+                    self.send_html(page("Billing", f"""
+                        <h1>Billing</h1><div class='card'>
+                        <p>Current plan: <b>{esc(details['name'])}</b> ·
+                        Status: <b>{esc(billing['status'])}</b></p>
+                        <p class='small'>Trial ends: {esc(billing['trial_ends_at'])}<br>
+                        Current period ends: {esc(billing['current_period_ends_at'])}</p>
+                        <p>Usage: {usage['users']}/{details['users']} users ·
+                        {usage['roles']}/{details['roles']} roles ·
+                        {usage['candidates_per_month']}/{details['candidates_per_month']}
+                        candidates this month</p>
+                        <p class='small'>{configured} Existing data stays viewable
+                        and exportable if a trial/payment period ends; creating new
+                        records pauses until renewal/upgrade.</p></div>
+                        <div class='grid'>{choices}</div>
+                        <div class='card'><h2>Billing events</h2><table>{events}</table></div>
+                        """, user))
             elif path == "/admin":
                 user = self.require_login()
                 if user:
@@ -1317,7 +1755,7 @@ class Handler(BaseHTTPRequestHandler):
                         {esc(stats['candidates_by_status'])}<br>
                         Candidates by stage: {esc(stats['candidates_by_stage'])}<br>
                         Emails by status: {esc(stats['emails_by_status'])}</p>
-                        <p><a href='/users'>Users</a> · <a href='/settings'>Settings + email log</a> ·
+                        <p><a href='/users'>Users</a> · <a href='/billing'>Billing</a> · <a href='/settings'>Settings + email log</a> ·
                         <a href='/admin/export.json'>Export JSON</a> ·
                         <a href='/admin/export/candidates.csv'>Export candidates CSV</a></p>
                         <form method='post' action='/admin/backup'>{csrf_field(user)}
@@ -1504,6 +1942,26 @@ class Handler(BaseHTTPRequestHandler):
     # -- POST actions ---------------------------------------------------------
     def do_POST(self):
         path = urlparse(self.path).path
+        if path == "/webhooks/payments":
+            length = int(self.headers.get("Content-Length", 0))
+            raw = self.rfile.read(length)
+            try:
+                result = SERVICE.handle_payment_webhook(
+                    raw, self.headers.get("X-Payment-Signature", ""))
+            except PermissionError as error:
+                self.send_html(page("Forbidden", f"<p class='error'>{esc(error)}</p>"),
+                               status=403)
+            except ValueError as error:
+                self.send_html(page("Error", f"<p class='error'>{esc(error)}</p>"),
+                               status=400)
+            else:
+                data = json.dumps(result).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            return
         form = self.form()
         try:
             if path == "/signup":
@@ -1615,6 +2073,15 @@ class Handler(BaseHTTPRequestHandler):
                 elif re.fullmatch(r"/emails/\d+/resend", path):
                     SERVICE.resend_email(user, int(path.split("/")[2]))
                     self.redirect("/settings")
+                elif path == "/billing/checkout":
+                    result = SERVICE.start_checkout(user, form.get("plan"))
+                    if result["configured"]:
+                        self.redirect(result["checkout_url"])
+                    else:
+                        self.send_html(page("Payments not configured", f"""
+                            <h1>Payments not configured yet</h1>
+                            <div class='card'><p>{esc(result['message'])}</p>
+                            <p><a href='/billing'>Back to Billing</a></p></div>""", user))
                 elif path == "/admin/backup":
                     backup = SERVICE.create_backup(user)
                     self.send_html(page("Backup created", f"""
@@ -1636,6 +2103,14 @@ class Handler(BaseHTTPRequestHandler):
 def main():
     global SERVICE
     db_path = os.environ.get("DATABASE_PATH", "data/app.db")
+    if len(sys.argv) > 1 and sys.argv[1] == "demo-seed":
+        # Synthetic local demo data only; Service refuses in production and
+        # without ALLOW_DEMO_SEED=1.
+        service = Service(db_path)
+        for demo in service.seed_demo_companies():
+            print(f"Demo: {demo['company']} slug={demo['slug']} "
+                  f"admin={demo['admin_email']} password=demo-password-1")
+        return
     if len(sys.argv) > 1 and sys.argv[1] == "backup":
         backup_dir = os.environ.get("BACKUP_DIR", "data/backups")
         os.makedirs(backup_dir, exist_ok=True)
@@ -1647,7 +2122,7 @@ def main():
     SERVICE = Service(db_path)
     host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "8000"))
-    print(f"Interview Selection App Phase 2 running at http://{host}:{port}")
+    print(f"Interview Selection App Phase 3 running at http://{host}:{port}")
     ThreadingHTTPServer((host, port), Handler).serve_forever()
 
 

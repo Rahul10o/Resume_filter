@@ -102,6 +102,14 @@ Phase 2 adds:
 - Admin dashboard counts and login rate limiting
 - Automated tests for accounts, permissions, tenant isolation, screening, Apply/Track privacy, email, tokens, export/backup, admin dashboard, and rate limiting
 
+Phase 3 adds:
+
+- Configurable plans, trial, and usage limits (example defaults only: Starter ₹299/month, Growth ₹999/month, 14-day trial; change them before selling)
+- Admin billing page and server-side limit enforcement; expired companies can still view and export existing data
+- Payment-ready hosted-checkout adapter and signed, idempotent payment webhooks, with no card details stored
+- Honest landing and pricing pages for small Indian teams
+- Two-demo-company isolation test and explicit local demo-seed command
+
 Run it locally:
 
 ```bash
@@ -109,4 +117,4 @@ cd production-phase1
 python3 app.py
 ```
 
-Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, SMTP/environment variables, backup/restore, deployment notes, and limits. It is not yet ready for paying customers: HTTPS hosting/domain, payments, legal review, email deliverability setup, off-server backups, and a landing page are still to come.
+Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, plan/payment and SMTP environment variables, backup/restore, deployment checklist, and limits. It is not yet ready for paying customers: payment provider/KYC and final prices, HTTPS hosting/domain, legal/tax review, email deliverability setup, and off-server backups are still to come.
