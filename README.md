@@ -80,3 +80,25 @@ You can also share a candidate profile directly from the filtered list or the de
 ## Status
 
 The app starts empty, ready for real roles and candidates. No sample data is included.
+
+## Production Phase 1 (sell to companies)
+
+The `production-phase1/` folder contains the first production foundation for selling the app to companies, separate from the private prototype above. It uses minimal, commented Python (standard library only) with SQLite.
+
+Phase 1 includes:
+
+- Real company signup/login/logout with hashed passwords and server-side sessions
+- Separate data for each company (tenant isolation by `company_id`)
+- Admin and recruiter permissions, enforced on the server
+- Roles and candidates with screening on **experience and skill only**
+- Public Candidate Apply/Track by company slug, showing only the candidate's own status
+- Automated tests for accounts, permissions, tenant isolation, screening, and Apply/Track privacy
+
+Run it locally:
+
+```bash
+cd production-phase1
+python3 app.py
+```
+
+Then open http://127.0.0.1:8000 and sign up a company. See `production-phase1/README.md` for tests, environment variables, deployment notes, and limits. Phase 1 is not yet ready for paying customers: HTTPS hosting/domain, backups, password reset/email verification, email sending, privacy/terms, rate limiting, and payments are still to come.
