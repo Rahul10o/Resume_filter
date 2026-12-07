@@ -79,7 +79,7 @@ You can also share a candidate profile directly from the filtered list or the de
 
 ## Android APK
 
-A separate Android APK is included at `android/HireSift.apk`. It is a small WebView wrapper that opens the live HireSift website at <https://hiresift.pythonanywhere.com> like an Android app, with the HireSift icon, Back-button handling, and file-picker support for resume uploads. It needs internet because the hiring features stay on the website.
+A separate Android APK is included at `HireSift.apk` on the repository main page. It is a small WebView wrapper that opens the live HireSift website at <https://hiresift.pythonanywhere.com> like an Android app, with the HireSift icon, Back-button handling, and file-picker support for resume uploads. It needs internet because the hiring features stay on the website.
 
 The Android source is in `android/`. The included APK is debug-signed for college demo/manual install, so Android may warn about an unknown developer. See `android/README.md` for build details.
 
